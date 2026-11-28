@@ -10,6 +10,8 @@ export interface Settings {
   eurosLibraryDir: string;
   /** Notos のデータ(読むだけ)。空なら %APPDATA%\io.github.kurone-hinamori.notos */
   notosDataDir: string;
+  /** 表紙の著者名の初期値(場面ごとに直せる) */
+  author: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -19,6 +21,7 @@ export const DEFAULT_SETTINGS: Settings = {
   libraryDir: "",
   eurosLibraryDir: "",
   notosDataDir: "",
+  author: "",
 };
 
 export interface Folder {

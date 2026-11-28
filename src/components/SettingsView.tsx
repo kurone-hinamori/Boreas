@@ -166,6 +166,11 @@ export function SettingsView({ settings, onChange }: { settings: Settings; onCha
       </section>
 
       <section className="card">
+        <h3>表紙</h3>
+        <Field label="著者名(表紙の文字の初期値。場面ごとに直せます)" value={settings.author} onChange={(v) => onChange({ ...settings, author: v })} />
+      </section>
+
+      <section className="card">
         <h3>フォルダー</h3>
         {FOLDERS.map((f) => folderCard(f, dirs?.[f.which]))}
       </section>

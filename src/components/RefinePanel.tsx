@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Settings } from "../types";
 import { detectModels, progressText, refine, uploadImage } from "../lib/comfy";
@@ -6,8 +6,9 @@ import { unloadModel, translateFields } from "../lib/ollama";
 import { useLeaveGuard } from "../lib/leaveGuard";
 import { buildPrompt, type EurosCharacter, FRAMES, newId, type Reference, referencesOf, type Room, type Scene, sketchSize, type Take, type Text } from "../lib/scene";
 import type { EurosEquipment } from "../lib/props";
-import { deleteSceneFile, equipmentFileBytes, eurosFileBytes, exportSceneFile, placeFileBytes, saveSceneFile, sceneFileUrl } from "../lib/storage";
+import { deleteSceneFile, equipmentFileBytes, eurosFileBytes, exportSceneFile, placeFileBytes, saveSceneFile, sceneFileBytes, sceneFileUrl } from "../lib/storage";
 import type { ViewportHandle } from "./Viewport";
+import { coverJpeg, overlaysCoverText, staleBox } from "../lib/cover";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** 画像の拡張子(ComfyUI に送る名前に使う) */
@@ -26,12 +27,17 @@ interface Props {
 }
 
 /** 場面の画像を表示する */
-function SceneImage({ sceneId, file, onClick }: { sceneId: string; file: string; onClick?: () => void }) {
+function SceneImage({ sceneId, file, onClick, compose }: { sceneId: string; file: string; onClick?: () => void; compose?: (png: Uint8Array) => Promise<Uint8Array> }) {
   const [url, setUrl] = useState<string>();
   useEffect(() => {
     let made: string | undefined;
     let alive = true;
-    sceneFileUrl(sceneId, file)
+    const load = compose
+      ? sceneFileBytes(sceneId, file)
+          .then(compose)
+          .then((jpg) => URL.createObjectURL(new Blob([jpg as BlobPart], { type: "image/jpeg" })))
+      : sceneFileUrl(sceneId, file);
+    load
       .then((u) => {
         made = u;
         if (alive) setUrl(u);
@@ -42,7 +48,7 @@ function SceneImage({ sceneId, file, onClick }: { sceneId: string; file: string;
       alive = false;
       if (made) URL.revokeObjectURL(made);
     };
-  }, [sceneId, file]);
+  }, [sceneId, file, compose]);
   return url ? <img src={url} alt="" onClick={onClick} /> : <div className="noimage">読み込み中…</div>;
 }
 
@@ -88,13 +94,19 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
     ...scene.props.map((pr, k): [string, Text] => [`prop${k}`, pr.name]),
     ["background", scene.background],
   ];
-  const missingEn = texts.some(([, t]) => t.ja.trim() && !t.en.trim());
+  // 表紙の文字の枠の見た目の説明(日本語を直したら、訳し直す)
+  const coverBoxes = scene.frame === "cover" ? (scene.cover?.boxes ?? []) : [];
+  const missingEn = texts.some(([, t]) => t.ja.trim() && !t.en.trim()) || coverBoxes.some(staleBox);
 
   const translate = async () => {
     setTranslating(true);
     setStatus({ running: false, text: "" });
     try {
-      const en = await translateFields(settings, Object.fromEntries(texts.map(([k, t]) => [k, t.ja])));
+      const boxKey = (id: string) => `cover_${id}`;
+      const en = await translateFields(settings, {
+        ...Object.fromEntries(texts.map(([k, t]) => [k, t.ja])),
+        ...Object.fromEntries(coverBoxes.filter(staleBox).map((b) => [boxKey(b.id), b.captionJa])),
+      } as Record<string, string>);
       const pick = (k: string, t: Text): Text => ({ ...t, en: t.ja.trim() ? (en[k] ?? t.en) : "" });
       change((s) => ({
         ...s,
@@ -102,6 +114,10 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
         people: s.people.map((p, i) => ({ ...p, action: pick(`p${i}_action`, p.action), expression: pick(`p${i}_expression`, p.expression) })),
         creatures: s.creatures.map((c, i) => ({ ...c, action: pick(`c${i}_action`, c.action) })),
         props: s.props.map((pr, k) => ({ ...pr, name: pick(`prop${k}`, pr.name) })),
+        cover: s.cover && {
+          ...s.cover,
+          boxes: s.cover.boxes.map((b) => (en[boxKey(b.id)] && b.captionFrom !== b.captionJa ? { ...b, caption: en[boxKey(b.id)], captionFrom: b.captionJa } : b)),
+        },
       }));
     } catch (e) {
       setStatus({ running: false, text: "", error: `英語にできませんでした:${message(e)}` });
@@ -177,15 +193,43 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
     }
   };
 
+  // 表紙は JPEG で書き出す(題名と著者名を重ねるときは、ここで焼き込む。Notos と同じ)
+  const overlay = overlaysCoverText(scene.cover);
+  const compose = useCallback((png: Uint8Array) => coverJpeg(png, scene.cover, overlay), [scene.cover, overlay]);
+
   const exportTake = async (t: Take) => {
     if (!t.result) return;
-    const path = await save({ title: "清書を書き出す", defaultPath: `${scene.title || "boreas"}.png`, filters: [{ name: "PNG", extensions: ["png"] }] });
-    if (path) await exportSceneFile(scene.id, t.result, path).catch((e) => setStatus({ running: false, text: "", error: message(e) }));
+    const result = t.result;
+    const cover = t.frame === "cover";
+    const name = scene.cover?.title || scene.title || "boreas";
+    const path = await save({
+      title: "清書を書き出す",
+      defaultPath: `${name}.${cover ? "jpg" : "png"}`,
+      filters: cover
+        ? [
+            { name: overlay ? "JPEG(題名と著者名を重ねる)" : "JPEG", extensions: ["jpg", "jpeg"] },
+            { name: "PNG(清書のまま)", extensions: ["png"] },
+          ]
+        : [{ name: "PNG", extensions: ["png"] }],
+    });
+    if (!path) return;
+    try {
+      if (cover && !/\.png$/i.test(path)) {
+        // 一度場面のフォルダーに書いてから、選んだ場所に写す(書いてよい場所を Rust 側で決めているため)
+        const file = `exports/${t.id}.jpg`;
+        await saveSceneFile(scene.id, file, await coverJpeg(await sceneFileBytes(scene.id, result), scene.cover, overlay));
+        await exportSceneFile(scene.id, file, path);
+      } else await exportSceneFile(scene.id, result, path);
+      setStatus({ running: false, text: `書き出しました:${path}` });
+    } catch (e) {
+      setStatus({ running: false, text: "", error: message(e) });
+    }
   };
 
   const removeTake = async (t: Take) => {
     change((s) => ({ ...s, takes: s.takes.filter((x) => x.id !== t.id), adopted: s.adopted === t.id ? null : s.adopted }), true);
     if (t.result) await deleteSceneFile(scene.id, t.result).catch(() => undefined);
+    await deleteSceneFile(scene.id, `exports/${t.id}.jpg`).catch(() => undefined);
     // 下絵は、ほかの候補が使っていなければ消す
     if (!scene.takes.some((x) => x.id !== t.id && x.sketch === t.sketch)) await deleteSceneFile(scene.id, t.sketch).catch(() => undefined);
   };
@@ -311,9 +355,9 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
 
       {viewing && (
         <div className="lightbox" onClick={() => setViewing(null)}>
-          <SceneImage sceneId={scene.id} file={viewing.file} />
+          <SceneImage sceneId={scene.id} file={viewing.file} compose={viewing.file !== viewing.take.sketch && viewing.take.frame === "cover" && overlay ? compose : undefined} />
           <div className="lightbox-bar">
-            {viewing.file === viewing.take.sketch ? "下絵" : "清書"} · クリックで閉じる
+            {viewing.file === viewing.take.sketch ? "下絵" : overlay && viewing.take.frame === "cover" ? "清書(題名と著者名を重ねた書き出しの見本)" : "清書"} · クリックで閉じる
           </div>
         </div>
       )}

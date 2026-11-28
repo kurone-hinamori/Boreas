@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8" /><title>表紙の文字の確認</title>
+<style>body{margin:0;padding:8px;font:12px sans-serif;background:#fff}#grid{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}figure{margin:0;text-align:center}img{border:1px solid #ccc;width:300px}pre{white-space:pre-wrap;font-size:11px;max-width:1100px}</style></head>
+<body>
+<!--
+  開発用:表紙の文字の枠(設計書 5.9)の確かめ。npm run dev で http://localhost:1430/dev/cover.html を開く。
+  ①文字の枠を 3D の上に重ねる画面(CoverLayout)を出し、題名をドラッグで動かす・著者名を右下の角で縮める操作を合成して、bbox の変わり方を記録する。
+  ②window.__input = { results: [{ name, png(base64), boxes }], title, author } を渡すと、清書の画像に枠を描いた確認用の画像と、
+    題名と著者名を重ねた JPEG(書き出しと同じ coverJpeg)を作り、window.out に入れる
+-->
+<div id="grid"><div id="editor" class="viewport" style="width:260px;height:416px;background:#ddd"></div></div>
+<pre id="log"></pre>
+<script type="module">
+import "/src/styles.css";
+import { createElement, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { CoverLayout } from "/src/components/CoverLayout.tsx";
+import { coverJpeg, coverTextBoxes, TEXT_ROLES } from "/src/lib/cover.ts";
+
+const log = (t) => (document.getElementById("log").textContent += t + "\n");
+const grid = document.getElementById("grid");
+const out = { log: [], images: {} };
+window.out = out;
+const input = window.__input ?? {};
+const title = input.title ?? "鈴の音が聞こえる、ダンジョンの底で君を待つ";
+const author = input.author ?? "北風ハル";
+
+// ① 画面の操作
+let boxes = coverTextBoxes(title, author);
+let rerender;
+function App() {
+  const [b, setB] = useState(boxes);
+  const [sel, setSel] = useState(null);
+  rerender = () => setB(boxes);
+  return createElement(CoverLayout, { boxes: b, selected: sel, onSelect: setSel, onChange: (id, bbox) => { boxes = boxes.map((x) => (x.id === id ? { ...x, bbox } : x)); setB(boxes); } });
+}
+const root = createRoot(document.getElementById("editor"));
+flushSync(() => root.render(createElement(App)));
+const fire = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, pointerId: 1, isPrimary: true }));
+const center = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+const say = (t) => { log(t); out.log.push(t); };
+say(`はじめ ${JSON.stringify(boxes.map((b) => [b.role, b.bbox]))}`);
+{
+  const el = document.querySelectorAll(".cover-box")[0];
+  const [x, y] = center(el);
+  flushSync(() => fire(el, "pointerdown", x, y));
+  flushSync(() => fire(el, "pointermove", x + 500, y + 208)); // 右へはみ出す・下へ半分
+  flushSync(() => fire(el, "pointerup", x + 500, y + 208));
+  say(`題名を右に500px・下に208px ドラッグ → ${JSON.stringify(boxes[0].bbox)}(右端 1000 で止まり、下へ 500 動くはず)`);
+}
+{
+  const el = [...document.querySelectorAll(".cover-box")].find((e) => e.textContent.includes(TEXT_ROLES.author.label));
+  const h = el.querySelector(".cover-box-handle");
+  const [x, y] = center(h);
+  flushSync(() => fire(h, "pointerdown", x, y));
+  flushSync(() => fire(h, "pointermove", x - 260, y - 416));
+  flushSync(() => fire(h, "pointerup", x - 260, y - 416));
+  const a = boxes.find((b) => b.role === "author");
+  say(`著者名の右下を左上へ大きく動かす → ${JSON.stringify(a.bbox)}(最小 40 で止まるはず)`);
+}
+await new Promise((r) => requestAnimationFrame(r));
+
+// ② 清書の画像の確認
+const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const show = (bytes, type, label) => {
+  const f = document.createElement("figure");
+  f.innerHTML = `<img src="${URL.createObjectURL(new Blob([bytes], { type }))}"><figcaption>${label}</figcaption>`;
+  grid.append(f);
+};
+for (const r of input.results ?? []) {
+  const png = unb64(r.png);
+  // 枠を描いた確認用の画像
+  const bmp = await createImageBitmap(new Blob([png], { type: "image/png" }));
+  const c = new OffscreenCanvas(bmp.width, bmp.height);
+  const ctx = c.getContext("2d");
+  ctx.drawImage(bmp, 0, 0);
+  ctx.lineWidth = 6;
+  ctx.font = "bold 40px sans-serif";
+  for (const b of r.boxes) {
+    const [t, l, bo, ri] = b.bbox.map((v, i) => (v / 1000) * (i % 2 ? c.width : c.height));
+    ctx.strokeStyle = b.role === "title" ? "#ff2a2a" : b.role === "subtitle" ? "#ffb000" : "#00c8ff";
+    ctx.strokeRect(l, t, ri - l, bo - t);
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.fillText(TEXT_ROLES[b.role].label, l + 8, bo - 10);
+  }
+  const boxed = new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
+  out.images[`${r.name}_boxes.png`] = b64(boxed);
+  show(boxed, "image/png", `${r.name}:枠(赤=題名・黄=サブタイトル・青=著者名)`);
+  // 題名と著者名を重ねた書き出し(文字の枠を使わないときの書き出しと同じ)
+  const jpg = await coverJpeg(png, { title, author, boxes: [] }, true);
+  out.images[`${r.name}_overlay.jpg`] = b64(jpg);
+  show(jpg, "image/jpeg", `${r.name}:重ねた書き出し(JPEG ${Math.round(jpg.length / 1024)}KB)`);
+}
+say("done");
+window.done = true;
+</script>
+</body>
+</html>

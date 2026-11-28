@@ -177,3 +177,18 @@ button.link { border: none; background: none; padding: 0; text-align: left; text
 .visible-list { margin-top: 8px; font-size: 13px; }
 .visible-list ul { margin: 4px 0; padding-left: 4px; list-style: none; }
 .visible-list li { display: flex; align-items: center; gap: 6px; }
+
+/* ---------------------------------------------------------------- 表紙の文字の枠(3D の上に重ねる。下絵には写らない) */
+.viewport { position: relative; }
+.cover-layout { position: absolute; inset: 0; pointer-events: none; }
+.cover-box {
+  position: absolute; pointer-events: auto; cursor: move; touch-action: none; user-select: none;
+  border: 2px dashed #111; background: rgba(255, 255, 255, 0.35); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8);
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.cover-box.selected { border-style: solid; background: rgba(255, 255, 255, 0.55); }
+.cover-box-label { position: absolute; top: 0; left: 0; font-size: 10px; line-height: 1.3; padding: 0 4px; background: #111; color: #fff; }
+.cover-box-text { font-size: 12px; font-weight: 600; color: #111; text-align: center; white-space: pre-line; padding: 0 4px; }
+.cover-box-handle { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; background: #111; cursor: nwse-resize; }
+.cover-boxes .cover-row { border-left: 2px solid var(--line); padding-left: 10px; margin-bottom: 12px; }
+.cover-boxes .cover-row.selected { border-left-color: var(--strong); }

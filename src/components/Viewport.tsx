@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, type ReactNode, useEffect, useImperativeHandle, useRef } from "react";
 import type { LimbId } from "../lib/figures";
 import { Stage, type StageCamera, type StageState, type Vec3 } from "../lib/stage";
 import type { Visible } from "../lib/place";
@@ -27,6 +27,8 @@ interface Props {
   onSelectCreature: (creature: number) => void;
   onMoveCreature: (creature: number, x: number, z: number) => void;
   onLimb: (person: number, limb: LimbId, pos: Vec3) => void;
+  /** 3D の上に重ねて表示するもの(表紙の文字の枠)。下絵には写らない */
+  children?: ReactNode;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -173,6 +175,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
   return (
     <div ref={box} className="viewport" onPointerDown={down} onWheel={wheel}>
       <canvas ref={canvas} />
+      {props.children}
     </div>
   );
 });

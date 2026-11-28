@@ -49,6 +49,8 @@ import { PlanView } from "./PlanView";
 import { deleteScene, listEurosCharacters, listEurosEquipment, listPlaceData, loadEurosCharacter, loadPlace, loadScene, openSceneFolder, saveScene } from "../lib/storage";
 import { Viewport, type ViewportHandle } from "./Viewport";
 import { RefinePanel } from "./RefinePanel";
+import { CoverLayout } from "./CoverLayout";
+import { type BBox, canAdd, type CoverSettings, coverTextBoxes, newCover, newTextBox, overlaysCoverText, staleBox, TEXT_ROLES, type TextBox, type TextRole } from "../lib/cover";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
@@ -133,7 +135,7 @@ function framing(scene: Scene, extent: number, center: number): StageCamera {
   return { ...c, distance: r(distance), targetY: r(h * center), targetX: r(cx), targetZ: r(cz) };
 }
 
-type Tab = "place" | "people" | "creatures" | "props" | "contacts" | "camera";
+type Tab = "place" | "people" | "creatures" | "props" | "contacts" | "camera" | "cover";
 
 /** カメラの位置(m)。Stage.setCamera と同じ計算 */
 function cameraPosition(c: StageCamera): [number, number, number] {
@@ -203,6 +205,8 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
   const [placeError, setPlaceError] = useState("");
   const [places, setPlaces] = useState<Place[]>([]);
   const [visible, setVisible] = useState<Visible[]>([]);
+  const [selectedBox, setSelectedBox] = useState<string | null>(null);
+  const [showBoxes, setShowBoxes] = useState(true);
   const viewport = useRef<ViewportHandle>(null);
   const saveTimer = useRef<number | undefined>(undefined);
   const pending = useRef<Scene | null>(null);
@@ -245,7 +249,11 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
   }
 
   // 3D に渡す状態(場面と、読み込んだ場所)。場面が変わらなければ同じものを渡す
-  const stageState = useMemo(() => (scene ? { ...scene, place } : null), [scene, place]);
+  // 題名や表紙の文字の枠を動かしても 3D を描き直さないよう、3D に関わる項目だけを見る
+  const stageState = useMemo(
+    () => (scene ? { people: scene.people, creatures: scene.creatures, props: scene.props, contacts: scene.contacts, place } : null),
+    [scene?.people, scene?.creatures, scene?.props, scene?.contacts, place],
+  );
   const room = useMemo(() => (place ? { place, visible } : null), [place, visible]);
   const reportVisible = useCallback((v: Visible[]) => setVisible((prev) => (JSON.stringify(prev) === JSON.stringify(v) ? prev : v)), []);
 
@@ -477,6 +485,18 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
         ? partsOf(scene.creatures[t.creature].body).map((p) => ({ id: p, label: CREATURE_PARTS[p].label }))
         : []
       : (Object.keys(BODY_PARTS) as BodyPart[]).map((p) => ({ id: p, label: BODY_PARTS[p].label }));
+  // 表紙の文字
+  const isCover = scene.frame === "cover";
+  const changeCover = (fn: (c: CoverSettings) => CoverSettings, immediate = false) =>
+    change((s) => ({ ...s, cover: fn(s.cover ?? newCover(s.title, settings.author)) }), immediate);
+  const changeBox = (id: string, fn: (b: TextBox) => TextBox) => changeCover((c) => ({ ...c, boxes: c.boxes.map((b) => (b.id === id ? fn(b) : b)) }));
+  const addBox = (role: TextRole) => {
+    const c = scene.cover;
+    const text = role === "title" ? (c?.title ?? scene.title) : role === "author" ? (c?.author ?? settings.author) : "";
+    const box = newTextBox(role, text);
+    changeCover((cv) => ({ ...cv, boxes: [...cv.boxes, box] }), true);
+    setSelectedBox(box.id);
+  };
   const setContactTo = (k: number, to: ContactTo) => change((s) => ({ ...s, contacts: s.contacts.map((x, i) => (i === k ? { ...x, to } : x)) }));
 
   return (
@@ -507,6 +527,7 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
                 ["props", `小物(${scene.props.length})`],
                 ["contacts", `触れる(${scene.contacts.length})`],
                 ["camera", "カメラ"],
+                ...(isCover ? ([["cover", `表紙の文字(${scene.cover?.boxes.length ?? 0})`]] as [Tab, string][]) : []),
               ] as [Tab, string][]
             ).map(([k, label]) => (
               <button key={k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>
@@ -1102,6 +1123,22 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
             </>
           )}
 
+          {tab === "cover" && isCover && (
+            <CoverPanel
+              cover={scene.cover}
+              sceneTitle={scene.title}
+              defaultAuthor={settings.author}
+              selected={selectedBox}
+              showBoxes={showBoxes}
+              onShowBoxes={setShowBoxes}
+              onSelect={setSelectedBox}
+              onCreate={() => change((s) => ({ ...s, cover: newCover(s.title, settings.author) }), true)}
+              onChange={changeCover}
+              onChangeBox={changeBox}
+              onAdd={addBox}
+            />
+          )}
+
           {tab === "camera" && (
             <section className="card">
               <label className="field">
@@ -1161,12 +1198,136 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
             }}
             onMoveCreature={(i, x, z) => setCreatureAt(i, { x, z })}
             onLimb={(i, limb, pos) => change((s) => ({ ...s, people: s.people.map((p, k) => (k === i ? { ...p, ik: { ...p.ik, [limb]: pos } } : p)) }))}
-          />
-          <small className="muted">人物・人ではない登場人物をクリックで選び、ドラッグで動かす。白い背景・床・黒い点は清書では描かれません。</small>
+          >
+            {isCover && showBoxes && scene.cover && (
+              <CoverLayout
+                boxes={scene.cover.boxes}
+                selected={selectedBox}
+                onSelect={(id) => {
+                  setSelectedBox(id);
+                  setTab("cover");
+                }}
+                onChange={(id, bbox: BBox) => changeBox(id, (b) => ({ ...b, bbox }))}
+              />
+            )}
+          </Viewport>
+          <small className="muted">
+            人物・人ではない登場人物をクリックで選び、ドラッグで動かす。白い背景・床・黒い点は清書では描かれません。
+            {isCover && showBoxes && scene.cover?.boxes.length ? " 点線の枠は表紙の文字の場所です(下絵には写らず、清書のプロンプトで伝えます)。" : ""}
+          </small>
         </div>
       </div>
 
       <RefinePanel scene={scene} characters={characters} equipment={equipment} room={room} settings={settings} viewport={viewport} change={change} flush={flush} />
     </div>
+  );
+}
+
+/** 表紙の文字(題名・著者名と、文字の枠)。Notos の「表紙・挿絵」タブの表紙作成から移したもの(設計書 5.9) */
+function CoverPanel(props: {
+  cover: CoverSettings | undefined;
+  sceneTitle: string;
+  defaultAuthor: string;
+  selected: string | null;
+  showBoxes: boolean;
+  onShowBoxes: (v: boolean) => void;
+  onSelect: (id: string) => void;
+  onCreate: () => void;
+  onChange: (fn: (c: CoverSettings) => CoverSettings, immediate?: boolean) => void;
+  onChangeBox: (id: string, fn: (b: TextBox) => TextBox) => void;
+  onAdd: (role: TextRole) => void;
+}) {
+  const { cover, onChange, onChangeBox } = props;
+  if (!cover) {
+    return (
+      <section className="card">
+        <p className="small-text">
+          表紙に題名・著者名などの文字を入れます。文字は清書(MiniMax-H3-Image)が絵の中に描きます。文字の枠を使わない場合は、書き出すときに題名と著者名を画像の上に重ねられます。
+        </p>
+        <button className="primary" onClick={props.onCreate}>
+          表紙の文字を設定する
+        </button>
+        <p className="muted small-text" style={{ marginBottom: 0 }}>
+          題名は場面の名前({props.sceneTitle || "未入力"})、著者名は設定の値({props.defaultAuthor || "未入力"})から始めます。
+        </p>
+      </section>
+    );
+  }
+  const overlay = overlaysCoverText(cover);
+  const used = cover.boxes.some((b) => b.text.trim());
+  const remake = async () => {
+    if (cover.boxes.length && !(await ask("文字の枠を、題名と著者名から作り直します。いまの枠は消えます。", { title: "枠を作り直す", kind: "warning" }))) return;
+    onChange((c) => ({ ...c, boxes: coverTextBoxes(c.title, c.author) }), true);
+  };
+  return (
+    <>
+      <section className="card">
+        <label className="field">
+          <span>題名</span>
+          <input value={cover.title} onChange={(e) => onChange((c) => ({ ...c, title: e.target.value }))} />
+        </label>
+        <label className="field">
+          <span>著者名</span>
+          <input value={cover.author} onChange={(e) => onChange((c) => ({ ...c, author: e.target.value }))} />
+        </label>
+        <div className="row" style={{ marginBottom: 6 }}>
+          <button className="small" onClick={() => void remake()}>
+            題名と著者名から枠を作る
+          </button>
+        </div>
+        <small className="muted">題名が14文字より長く「、」や空白で区切れるときは、題名とサブタイトルに分けます。</small>
+        <label className="check" style={{ marginTop: 10 }}>
+          <input type="checkbox" checked={overlay} onChange={(e) => onChange((c) => ({ ...c, overlay: e.target.checked }), true)} />
+          題名と著者名を画像の上に重ねる(JPEG で書き出すとき)
+        </label>
+        <small className="muted" style={{ display: "block" }}>
+          {cover.overlay === undefined ? (used ? "文字の枠があるので、清書が文字を描きます(重ねません)。" : "文字の枠がないので、書き出すときに重ねます。") : "手動で選んでいます。"}
+          {overlay && used && " 清書が描く文字と重なるので、文字の枠を消すことをおすすめします。"}
+        </small>
+      </section>
+
+      <section className="card cover-boxes">
+        <h3>文字の枠</h3>
+        <label className="check" style={{ marginBottom: 8 }}>
+          <input type="checkbox" checked={props.showBoxes} onChange={(e) => props.onShowBoxes(e.target.checked)} />
+          3D の上に枠を表示する
+        </label>
+        {cover.boxes.map((b) => (
+          <div key={b.id} className={`cover-row${props.selected === b.id ? " selected" : ""}`} onFocus={() => props.onSelect(b.id)} onClick={() => props.onSelect(b.id)}>
+            <div className="row" style={{ marginBottom: 4 }}>
+              <b className="small-text">{TEXT_ROLES[b.role].label}</b>
+              <span className="muted small-text">[{b.bbox.join(", ")}]</span>
+              <div style={{ flex: 1 }} />
+              <button className="small" onClick={() => onChange((c) => ({ ...c, boxes: c.boxes.filter((x) => x.id !== b.id) }), true)}>
+                削除
+              </button>
+            </div>
+            <label className="field">
+              <span>描く文字(改行で行を分ける)</span>
+              <textarea rows={b.role === "subtitle" ? 2 : 1} value={b.text} onChange={(e) => onChangeBox(b.id, (x) => ({ ...x, text: e.target.value }))} />
+            </label>
+            <label className="field">
+              <span>見た目の説明(日本語)</span>
+              <input value={b.captionJa} onChange={(e) => onChangeBox(b.id, (x) => ({ ...x, captionJa: e.target.value }))} />
+            </label>
+            <label className="field" style={{ marginBottom: 4 }}>
+              <span>見た目の説明(英語。清書の「英語にする」で訳し直します)</span>
+              <input className="en" value={b.caption} onChange={(e) => onChangeBox(b.id, (x) => ({ ...x, caption: e.target.value, captionFrom: x.captionJa }))} />
+            </label>
+            {staleBox(b) && <small className="error">日本語を直したので、英語が古くなっています</small>}
+          </div>
+        ))}
+        <div className="row" style={{ marginBottom: 0 }}>
+          {(Object.keys(TEXT_ROLES) as TextRole[]).map((r) => (
+            <button key={r} className="small" disabled={!canAdd(cover.boxes, r)} onClick={() => props.onAdd(r)}>
+              + {TEXT_ROLES[r].label}
+            </button>
+          ))}
+        </div>
+        <small className="muted">
+          枠は 3D の上でドラッグして動かし、右下の角で大きさを変えます。文字はAIが描くので、誤字や崩れが出ることがあります。正確な文字が必要なら「重ねる」を使ってください。
+        </small>
+      </section>
+    </>
   );
 }

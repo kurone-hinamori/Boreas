@@ -17,6 +17,7 @@ import {
   type StageCreature,
 } from "./creatures";
 import { FURNITURE_KINDS, furnitureColor, type Place, ROOM_COLORS, seatAt, type Visible } from "./place";
+import { type CoverSettings, coverTextLines } from "./cover";
 import { DEFAULT_CAMERA, isCreatureTarget, type StageCamera, type StageContact, type StagePerson, type StageProp } from "./stage";
 
 /**
@@ -128,6 +129,8 @@ export interface Scene {
   takes: Take[];
   /** 採用した清書(Take の id) */
   adopted: string | null;
+  /** 表紙の題名・著者名と文字の枠(枠が「表紙」のときだけ使う。設計書 5.9) */
+  cover?: CoverSettings;
 }
 
 export function newId(): string {
@@ -457,9 +460,11 @@ export function buildPrompt(scene: Scene, characters: Record<string, EurosCharac
   const seat = people.some((p) => seated(p) && !seatOf(p));
   const total = people.length + creatures.length;
   const count = total === 1 ? "one character" : `${total} characters`;
+  const isCover = scene.frame === "cover";
+  const textLines = isCover ? coverTextLines(scene.cover?.boxes ?? []) : [];
   const avoid = ["the figures", "their bare bodies", "the colors of the figures and objects", room ? "the plain flat colors of the walls, floor and furniture" : "the gray floor disc"];
   const lines = [
-    `Redraw <Picture 1> as a finished, high-quality anime-style light novel ${scene.frame === "cover" ? "cover illustration" : "illustration"} with ${count}.`,
+    `Redraw <Picture 1> as a finished, high-quality anime-style light novel ${isCover ? "cover illustration" : "illustration"} with ${count}.`,
     `<Picture 1> is only a rough 3D sketch of featureless posable figures and simple shapes: use it ONLY for each character's position, pose, body direction, head direction, arm and leg positions, the objects, the sizes and distances, the camera angle and the framing. Keep all of these exactly. Do not draw ${avoid.join(", ")}${seat ? "; the brown box is the chair or seat they sit on" : ""}.`,
   ];
   people.forEach((p, i) => {
@@ -520,7 +525,9 @@ export function buildPrompt(scene: Scene, characters: Record<string, EurosCharac
   const styles = [...new Set(ids.map((id) => clean(characters[id]?.style)).filter(Boolean))];
   const sheets = [...refs.person, ...refs.creature].map((n) => `<Picture ${n}>`).join(" and ");
   lines.push(`Match the art style of ${sheets}${styles.length ? `: ${styles.join("; ")}` : ""}.`);
-  lines.push(`${clean(scene.background.en) ? `Background: ${clean(scene.background.en)}. ` : ""}Full color, no text, no logo.`);
+  lines.push(...textLines);
+  const noText = textLines.length ? "Full color, no other text, letters or logos besides the text above." : "Full color, no text, no logo.";
+  lines.push(`${clean(scene.background.en) ? `Background: ${clean(scene.background.en)}. ` : ""}${noText}`);
   return lines.join("\n");
 }
 
