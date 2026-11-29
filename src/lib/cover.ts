@@ -99,8 +99,9 @@ export function coverTextBoxes(title: string, author: string): TextBox[] {
   return boxes;
 }
 
+/** 表紙の設定の初期状態。文字の枠は入れない(Notos と同じく、枠は使う人が任意に足す) */
 export function newCover(title: string, author: string): CoverSettings {
-  return { title, author, boxes: coverTextBoxes(title, author) };
+  return { title, author, boxes: [] };
 }
 
 /** 文字の枠を使わないときは、書き出すときに題名と著者名を重ねる */

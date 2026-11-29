@@ -17,7 +17,8 @@ import { createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { CoverLayout } from "/src/components/CoverLayout.tsx";
-import { coverJpeg, coverTextBoxes, TEXT_ROLES } from "/src/lib/cover.ts";
+import { coverJpeg, coverTextBoxes, newCover, overlaysCoverText, TEXT_ROLES } from "/src/lib/cover.ts";
+import { buildPrompt, newScene, normalizeScene } from "/src/lib/scene.ts";
 
 const log = (t) => (document.getElementById("log").textContent += t + "\n");
 const grid = document.getElementById("grid");
@@ -26,6 +27,19 @@ window.out = out;
 const input = window.__input ?? {};
 const title = input.title ?? "鈴の音が聞こえる、ダンジョンの底で君を待つ";
 const author = input.author ?? "北風ハル";
+
+// ⓪ 初期状態:新しい場面も前からある場面も、文字の枠はない(「表紙の文字を設定する」でも枠は入らない)
+{
+  const say0 = (t) => { log(t); out.log.push(t); };
+  const fresh = newScene("新しい表紙");
+  const { cover: _, ...old } = { ...fresh, frame: "cover" };
+  const opened = normalizeScene(old);
+  const set = newCover(fresh.title, author);
+  const lastLine = (s) => buildPrompt(s, {}).split("\n").pop();
+  say0(`新しい場面:frame=${fresh.frame} cover=${JSON.stringify(fresh.cover)} → プロンプトの最後「${lastLine(fresh)}」`);
+  say0(`前からある場面(cover なし)を開く:cover=${JSON.stringify(opened.cover)} → プロンプトの最後「${lastLine(opened)}」`);
+  say0(`「表紙の文字を設定する」を押した直後:boxes=${set.boxes.length} 重ねる=${overlaysCoverText(set)} → プロンプトの最後「${lastLine({ ...fresh, cover: set })}」`);
+}
 
 // ① 画面の操作
 let boxes = coverTextBoxes(title, author);

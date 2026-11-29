@@ -1248,7 +1248,7 @@ function CoverPanel(props: {
           表紙の文字を設定する
         </button>
         <p className="muted small-text" style={{ marginBottom: 0 }}>
-          題名は場面の名前({props.sceneTitle || "未入力"})、著者名は設定の値({props.defaultAuthor || "未入力"})から始めます。
+          題名は場面の名前({props.sceneTitle || "未入力"})、著者名は設定の値({props.defaultAuthor || "未入力"})から始めます。文字の枠は入らないので、必要なら「+ 題名」などで足してください。
         </p>
       </section>
     );
