@@ -15,8 +15,8 @@ const EUROS_FILE_DIRS: [&str; 2] = ["sheets", "refs"];
 /// Euros の装備品のフォルダーの中で、読んでよい画像の置き場所(デザインの画像)
 const EQUIPMENT_FILE_DIRS: [&str; 4] = ["designs", "sheets", "images", "refs"];
 const FILE_EXTS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
-/// 場面のフォルダーの中の画像の置き場所。sketches は下絵、results は清書の候補
-const SCENE_FILE_DIRS: [&str; 2] = ["sketches", "results"];
+/// 場面のフォルダーの中の画像の置き場所。sketches は下絵、results は清書の候補、exports は書き出した表紙(JPEG)
+const SCENE_FILE_DIRS: [&str; 3] = ["sketches", "results", "exports"];
 /// 場所のフォルダーの中の画像の置き場所。designs は部屋・家具のデザイン
 const PLACE_FILE_DIRS: [&str; 1] = ["designs"];
 
@@ -570,6 +570,8 @@ mod tests {
     fn scene_files_stay_inside_the_scene() {
         assert_eq!(entry_file_rel(SCENES, "sketches/t1.png").unwrap(), ("sketches", "t1.png"));
         assert!(entry_file_rel(SCENES, "results/t1.png").is_ok());
+        assert!(entry_file_rel(SCENES, "exports/t1.jpg").is_ok());
+        assert!(entry_file_rel(SCENES, "exports/../t1.jpg").is_err());
         assert!(entry_file_rel(SCENES, "../x.png").is_err());
         assert!(entry_file_rel(SCENES, "results/../../x.png").is_err());
         assert!(entry_file_rel(SCENES, "scene.json").is_err());
