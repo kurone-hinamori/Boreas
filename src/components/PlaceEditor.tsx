@@ -247,7 +247,7 @@ export function PlaceEditor({ id, settings, onBack }: { id: string; settings: Se
       </div>
       {designing?.target === target && <small className="status">{designing.text}</small>}
       {designError?.target === target && <small className="error">{designError.text}</small>}
-      <small className="muted">説明から ComfyUI(MiniMax-H3-Image)で作ります(1枚に6分ほど)。直すと、この場所を使うすべての場面に効きます。</small>
+      <small className="muted">説明から ComfyUI(MOSS-Image)で作る、見た目を確かめるための絵です。清書には、この絵ではなく説明の文章(英語)を使います。</small>
     </div>
   );
 

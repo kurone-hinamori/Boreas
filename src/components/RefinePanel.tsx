@@ -1,18 +1,17 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Settings } from "../types";
-import { detectModels, progressText, refine, uploadImage } from "../lib/comfy";
+import { detectModels, drawSize, progressText, refine } from "../lib/comfy";
 import { unloadModel, translateFields } from "../lib/ollama";
 import { useLeaveGuard } from "../lib/leaveGuard";
-import { buildPrompt, type EurosCharacter, FRAMES, newId, type Reference, referencesOf, type Room, type Scene, sketchSize, type Take, type Text } from "../lib/scene";
+import { type EurosCharacter, FRAMES, newId, type Scene, sketchSize, type Take, type Text } from "../lib/scene";
+import { buildPrompt, missingLook, promptText, type Room } from "../lib/prompt";
 import type { EurosEquipment } from "../lib/props";
-import { deleteSceneFile, equipmentFileBytes, eurosFileBytes, exportSceneFile, placeFileBytes, saveSceneFile, sceneFileBytes, sceneFileUrl } from "../lib/storage";
+import { deleteSceneFile, exportSceneFile, saveSceneFile, sceneFileBytes, sceneFileUrl } from "../lib/storage";
 import type { ViewportHandle } from "./Viewport";
 import { coverJpeg, overlaysCoverText, staleBox } from "../lib/cover";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-/** 画像の拡張子(ComfyUI に送る名前に使う) */
-const ext = (file: string) => file.split(".").pop()?.toLowerCase() || "png";
 
 interface Props {
   scene: Scene;
@@ -52,21 +51,7 @@ function SceneImage({ sceneId, file, onClick, compose }: { sceneId: string; file
   return url ? <img src={url} alt="" onClick={onClick} /> : <div className="noimage">読み込み中…</div>;
 }
 
-/** Take に残す、渡した画像 */
-const sheetOf = (r: Reference | null): Take["sheets"][number] => {
-  switch (r!.kind) {
-    case "character":
-      return { characterId: r!.characterId, revisionId: r!.revisionId };
-    case "equipment":
-      return { equipmentId: r!.equipmentId, revisionId: r!.revisionId };
-    case "place":
-      return { placeId: r!.placeId, design: r!.image };
-    case "furniture":
-      return { placeId: r!.placeId, furnitureId: r!.furnitureId, design: r!.image };
-  }
-};
-
-/** 清書:下絵を撮り、シートと一緒に ComfyUI(MiniMax-H3-Image)に渡して候補を作る */
+/** 清書:3D の下絵から人物や物の位置(BBOX)を計算し、外見の説明と一緒に ComfyUI(MOSS-Image)に渡して候補を作る */
 export function RefinePanel({ scene, characters, equipment, room, settings, viewport, change, flush }: Props) {
   const [count, setCount] = useState(2);
   const [status, setStatus] = useState<{ running: boolean; text: string; error?: string }>({ running: false, text: "" });
@@ -76,12 +61,37 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
   useLeaveGuard(status.running ? "清書の途中です。画面を離れると中断します。" : null);
   useEffect(() => () => abort.current?.abort(), []);
 
-  // Picture 2 以降に渡す画像(人物のシート → 人ではない登場人物のシート → 装備品のデザイン)
-  const refs = referencesOf(scene, characters, equipment, room);
-  const sheets = refs.list;
   const cast = [...scene.people, ...scene.creatures];
-  const noSheet = cast.filter((_, i) => !sheets[i]).map((p) => p.name);
-  const prompt = buildPrompt(scene, characters, equipment, room);
+  const lacking = (what: "look" | "outfit") => [...new Set(cast.filter((p) => missingLook(characters[p.characterId]) === what).map((p) => p.name))];
+  const noLook = lacking("look");
+  const noOutfit = lacking("outfit");
+
+  /** 下絵と同じカメラ・縦横比で、清書のプロンプトを作る */
+  const makePrompt = () => {
+    const v = viewport.current;
+    if (!v) return null;
+    const { width, height } = FRAMES[scene.frame];
+    const aspect = width / height;
+    // 見える家具は、撮る枠の縦横比で数え直す
+    return buildPrompt(scene, characters, equipment, room && { place: room.place, visible: v.visibleFurniture(aspect) }, v.layout(aspect), drawSize(width, height));
+  };
+  // プロンプトの見本は、開いている間だけ作る(位置の計算に 3D を描くため)
+  const [showPrompt, setShowPrompt] = useState(false);
+  const [preview, setPreview] = useState("");
+  const latestPrompt = useRef(makePrompt);
+  latestPrompt.current = makePrompt;
+  useEffect(() => {
+    if (!showPrompt) return;
+    const t = setTimeout(() => {
+      try {
+        const p = latestPrompt.current();
+        setPreview(p ? promptText(p) : "");
+      } catch (e) {
+        setPreview(message(e));
+      }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [showPrompt, scene, characters, equipment, room]);
   // 場所の説明が英語になっていなければ、場所の画面で英語にしてもらう
   const placeNoEn = !!room && [room.place.description, ...room.place.furniture.map((f) => f.name)].some((t) => t.ja.trim() && !t.en.trim());
   // 日本語だけで、英語になっていない項目
@@ -127,7 +137,7 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
   };
 
   const run = async () => {
-    if (!cast.length || noSheet.length || !viewport.current) return;
+    if (!cast.length || noLook.length || !viewport.current) return;
     abort.current?.abort();
     const ctrl = new AbortController();
     abort.current = ctrl;
@@ -142,23 +152,14 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
       const sketch = `sketches/${sketchId}.png`;
       await saveSceneFile(scene.id, sketch, sketchPng);
 
-      // 見える家具は、撮る枠の縦横比で数え直す(プロンプトと渡すデザインも、それに合わせる)
-      const shot: Room | null = room ? { place: room.place, visible: viewport.current.visibleFurniture(sw / sh) } : null;
-      const shotRefs = referencesOf(scene, characters, equipment, shot).list;
-      const shotPrompt = buildPrompt(scene, characters, equipment, shot);
+      const shot = makePrompt();
+      if (!shot) throw new Error("3D の表示がまだ準備できていません");
+      if (shot.outside.length === cast.length) throw new Error("カメラに登場人物が写っていません。カメラを動かしてから清書してください。");
 
       say("ComfyUI のモデルを確かめています");
       const models = await detectModels(settings);
       say("Ollama のモデルを GPU から外しています");
       await unloadModel(settings);
-      say("下絵とシートを ComfyUI に送っています");
-      const images = [await uploadImage(settings, `sketch_${scene.id}_${sketchId}.png`, sketchPng)];
-      for (const r of shotRefs) {
-        if (r?.kind === "place" || r?.kind === "furniture") images.push(await uploadImage(settings, `place_${r.placeId}_${r.image.split("/").pop()}`, await placeFileBytes(r.placeId, r.image)));
-        if (r?.kind === "character") images.push(await uploadImage(settings, `sheet_${r.characterId}_${r.revisionId}.${ext(r.image)}`, await eurosFileBytes(r.characterId, r.image)));
-        if (r?.kind === "equipment") images.push(await uploadImage(settings, `equipment_${r.equipmentId}_${r.revisionId ?? "x"}.${ext(r.image)}`, await equipmentFileBytes(r.equipmentId, r.image)));
-      }
-
       const { width, height } = FRAMES[scene.frame];
       for (let i = 0; i < count; i++) {
         const takeId = newId();
@@ -170,12 +171,12 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
           sketch,
           result: null,
           seed,
-          prompt: shotPrompt,
-          sheets: shotRefs.map(sheetOf),
+          prompt: shot.prompt,
+          sheets: [],
         };
         const label = count > 1 ? `${i + 1}/${count}枚目:` : "";
         try {
-          const r = await refine(settings, models, { prompt: shotPrompt, width, height, seed, images }, ctrl.signal, (p) => say(label + progressText(p)));
+          const r = await refine(settings, models, { prompt: shot.prompt, negative: shot.negative, width, height, seed }, ctrl.signal, (p) => say(label + progressText(p)));
           const result = `results/${takeId}.png`;
           await saveSceneFile(scene.id, result, r.png);
           change((s) => ({ ...s, takes: [...s.takes, { ...base, result, workflow: r.workflow }], adopted: s.adopted ?? takeId }), true);
@@ -185,7 +186,7 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
           throw e;
         }
       }
-      setStatus({ running: false, text: "清書が終わりました" });
+      setStatus({ running: false, text: ["清書が終わりました。", shot.outside.length ? `${shot.outside.join("・")}はカメラに写っていないので、描いていません。` : "", shot.covered.length ? `「${shot.covered.join("」「")}」の枠は登場人物の頭と重なっています。文字が頭に隠れていたら、枠かカメラを動かしてください。` : ""].join("") });
     } catch (e) {
       setStatus(ctrl.signal.aborted ? { running: false, text: "中断しました" } : { running: false, text: "", error: message(e) });
     } finally {
@@ -282,9 +283,9 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
               <input className="en" value={scene.background.en} onChange={(e) => change((s) => ({ ...s, background: { ...s.background, en: e.target.value } }))} />
             </label>
           </div>
-          <details className="prompt">
+          <details className="prompt" onToggle={(e) => setShowPrompt(e.currentTarget.open)}>
             <summary>清書に使うプロンプト</summary>
-            <pre>{prompt}</pre>
+            <pre>{preview}</pre>
           </details>
         </div>
         <div>
@@ -302,14 +303,15 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
             {status.running ? (
               <button onClick={() => abort.current?.abort()}>中断</button>
             ) : (
-              <button className="primary" disabled={!cast.length || noSheet.length > 0} onClick={() => void run()}>
+              <button className="primary" disabled={!cast.length || noLook.length > 0} onClick={() => void run()}>
                 清書する
               </button>
             )}
           </div>
           {!cast.length && <p className="muted small-text">人物を置くと清書できます。</p>}
-          {noSheet.length > 0 && <p className="error small-text">{noSheet.join("・")}には Euros のシートがありません。</p>}
-          <p className="muted small-text">1枚に6分ほどかかります。ComfyUI に MiniMax-H3-Image のモデルが必要です。</p>
+          {noLook.length > 0 && <p className="error small-text">{noLook.join("・")}には、Euros の外見の説明(英語)がありません。清書は説明の文章で見た目を決めるので、Euros で外見を書いてください。</p>}
+          {noOutfit.length > 0 && <p className="error small-text">{noOutfit.join("・")}には、Euros に服装の説明(英語)がありません。このまま清書すると、無地の普段着で描きます。</p>}
+          <p className="muted small-text">ComfyUI に MOSS-Image のモデルが必要です。位置と大きさは 3D の下絵から、見た目は Euros の外見の説明(英語)から決まります。シートの画像は使いません。</p>
           {status.running && <p className="status">{status.text}</p>}
           {!status.running && status.text && <p className="muted">{status.text}</p>}
           {status.error && <p className="error">{status.error}</p>}

@@ -14,7 +14,8 @@
 <script type="module">
 import { Stage, DEFAULT_CAMERA } from "/src/lib/stage.ts";
 import { CREATURE_FORMS, DEFAULT_JOINTS, defaultBody } from "/src/lib/creatures.ts";
-import { buildPrompt, newScene, sketchSize } from "/src/lib/scene.ts";
+import { newScene, sketchSize } from "/src/lib/scene.ts";
+import { buildPrompt, promptText } from "/src/lib/prompt.ts";
 const q = new URLSearchParams(location.search);
 const stage = new Stage(document.getElementById("c"));
 const grid = document.getElementById("grid");
@@ -62,7 +63,7 @@ if (q.get("sketch")) {
   s.creatures[0].characterId = ids.find((k) => characters[k].sheet?.notHuman) ?? "slime";
   const bat = Object.values(equipment)[0];
   if (bat) s.props[0] = { ...s.props[0], equipment: { id: bat.id, revisionId: null }, name: { ja: bat.name, en: bat.description?.en ?? "" } };
-  document.getElementById("prompt").textContent = buildPrompt(s, characters, equipment);
+  document.getElementById("prompt").textContent = promptText(buildPrompt(s, characters, equipment, null, stage.layout(w / h), [w, h]));
 } else {
   stage.resize(480, 360);
   const cam = { ...DEFAULT_CAMERA, yaw: 40, pitch: 12, distance: 5.2, targetY: 0.9, targetZ: 0.5 };

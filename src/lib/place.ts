@@ -111,7 +111,7 @@ export interface Place {
   description: Text;
   /** 画風(英語のみ。部屋と家具のデザインのプロンプトの先頭に「<style>.」として入れる)。空なら画風の行を入れない。Euros の character.json の style と同じ方式 */
   style: string;
-  /** 部屋のデザイン(人物のいない部屋の絵)。清書で背景の参照にする */
+  /** 部屋のデザイン(人物のいない部屋の絵)。見た目を確かめるための絵で、清書には説明の文章を渡す */
   design: Design | null;
 }
 

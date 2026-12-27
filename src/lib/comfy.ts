@@ -1,7 +1,7 @@
 import { fetch } from "@tauri-apps/plugin-http";
 import type { Settings } from "../types";
 
-// ComfyUI で清書する(MiniMax-H3-Image)。Euros の src/lib/comfy と同じ設定・同じ待ち方にしている。
+// ComfyUI で清書する(MOSS-Image)。待ち方は Euros の src/lib/comfy と同じ。
 
 type Url = Pick<Settings, "comfyUrl">;
 
@@ -36,11 +36,11 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 
 // ---------------------------------------------------------------- モデル
 
-/** MiniMax-H3-Image のファイル(名前の先頭で探す) */
+/** MOSS-Image のファイル(名前の先頭で、前の物から探す)。ターボ版は、ステップ数などの設定が違うので使わない */
 const FILES = {
-  unet: { node: "UNETLoader", input: "unet_name", prefix: "minimax_h3_image", need: "minimax_h3_image_pruned_int8_convrot.safetensors(models/diffusion_models)" },
-  clip: { node: "CLIPLoader", input: "clip_name", prefix: "qwen3vl_32b_minimax_h3", need: "qwen3vl_32b_minimax_h3_int8_convrot.safetensors(models/text_encoders)" },
-  vae: { node: "VAELoader", input: "vae_name", prefix: "minimax_h3_image_vae", need: "minimax_h3_image_vae_fp16.safetensors(models/vae)" },
+  unet: { node: "UNETLoader", input: "unet_name", prefixes: ["moss_image_sft", "moss_image_base"], need: "moss_image_sft_int8_convrot.safetensors(models/diffusion_models)" },
+  clip: { node: "CLIPLoader", input: "clip_name", prefixes: ["qwen3.5_9b"], need: "qwen3.5_9b_w4a8_gptq.safetensors(models/text_encoders)" },
+  vae: { node: "VAELoader", input: "vae_name", prefixes: ["flux2-vae"], need: "flux2-vae_small.safetensors(models/vae)" },
 } as const;
 
 export type ComfyModels = Record<keyof typeof FILES, string>;
@@ -52,57 +52,57 @@ async function modelsOf(s: Url, node: string, input: string): Promise<string[]> 
   return ((spec[1] as { options?: string[] } | undefined)?.options ?? []) as string[];
 }
 
-/** ComfyUI にある MiniMax-H3-Image のファイルを探す。足りなければ、足りないファイルを示すエラーにする */
+/** ComfyUI にある MOSS-Image のファイルを探す。足りなければ、足りないファイルを示すエラーにする */
 export async function detectModels(s: Url): Promise<ComfyModels> {
   const keys = Object.keys(FILES) as (keyof typeof FILES)[];
-  const found = await Promise.all(keys.map(async (k) => (await modelsOf(s, FILES[k].node, FILES[k].input)).find((m) => m.startsWith(FILES[k].prefix))));
+  const found = await Promise.all(
+    keys.map(async (k) => {
+      const list = (await modelsOf(s, FILES[k].node, FILES[k].input)).filter((m) => !/turbo/i.test(m));
+      return FILES[k].prefixes.map((p) => list.find((m) => m.startsWith(p))).find(Boolean);
+    }),
+  );
   const missing = keys.filter((_, i) => !found[i]).map((k) => FILES[k].need);
-  if (missing.length) throw new Error(`MiniMax-H3-Image のモデルが見つかりません:${missing.join("、")}`);
+  if (missing.length) throw new Error(`MOSS-Image のモデルが見つかりません:${missing.join("、")}`);
   return Object.fromEntries(keys.map((k, i) => [k, found[i]!])) as ComfyModels;
 }
 
 // ---------------------------------------------------------------- ワークフロー
 
 export interface RefineRequest {
+  /** 文章か、MOSS-Image の JSON レイアウト(src/lib/prompt.ts) */
   prompt: string;
+  negative: string;
   /** 仕上がりの大きさ */
   width: number;
   height: number;
   seed: number;
-  /** Picture 1, 2, … の順。ComfyUI に送ったあとの名前 */
-  images: string[];
 }
 
 const round = (v: number, step: number) => Math.round(v / step) * step;
 
-/** 4MP より小さいと崩れる(公式の注意)ので、仕上がりの縦横比のまま約4MPで描く */
+/** 仕上がりの縦横比のまま、約1.8MPで描く(検証した大きさ。これより大きいと崩れやすい)。小さい絵はそのままの大きさ */
 export function drawSize(w: number, h: number): [number, number] {
-  const k = Math.sqrt(4_194_304 / (w * h));
-  return [Math.max(1024, round(w * k, 32)), Math.max(1024, round(h * k, 32))];
+  const k = Math.min(1, Math.sqrt(1_800_000 / (w * h)));
+  return [round(w * k, 16), round(h * k, 16)];
 }
 
 const SAVE_NODE = "save";
 
-/** MiniMax-H3-Image の公式テンプレートと同じ設定(6ステップ、CFG 1、ネガティブなし) */
+/** MOSS-Image のワークフロー。参照画像も LoRA も使わない(設計書 3章・5.7) */
 export function refineWorkflow(m: ComfyModels, r: RefineRequest): Graph {
   const [w, h] = drawSize(r.width, r.height);
   const g: Graph = {
     unet: { class_type: "UNETLoader", inputs: { unet_name: m.unet, weight_dtype: "default" } },
-    clip: { class_type: "CLIPLoader", inputs: { clip_name: m.clip, type: "minimax", device: "default" } },
+    clip: { class_type: "CLIPLoader", inputs: { clip_name: m.clip, type: "moss_image", device: "default" } },
     vae: { class_type: "VAELoader", inputs: { vae_name: m.vae } },
-  };
-  const images: Record<string, Link> = {};
-  r.images.forEach((name, i) => {
-    // 参照する画像は約1MPにそろえる
-    g[`ref${i}`] = { class_type: "LoadImage", inputs: { image: name } };
-    g[`ref${i}Scaled`] = { class_type: "ImageScaleToTotalPixels", inputs: { image: [`ref${i}`, 0], upscale_method: "lanczos", megapixels: 1, resolution_steps: 32 } };
-    images[`images.image_${i + 1}`] = [`ref${i}Scaled`, 0];
-  });
-  g.positive = { class_type: "MiniMaxH3ImageConditioning", inputs: { clip: ["clip", 0], vae: ["vae", 0], prompt: r.prompt, width: w, height: h, ...images } };
-  g.negative = { class_type: "ConditioningZeroOut", inputs: { conditioning: ["positive", 0] } };
-  g.sampler = {
-    class_type: "KSampler",
-    inputs: { model: ["unet", 0], seed: r.seed, steps: 6, cfg: 1, sampler_name: "euler", scheduler: "simple", positive: ["positive", 0], negative: ["negative", 0], latent_image: ["positive", 1], denoise: 1 },
+    slg: { class_type: "SkipLayerGuidanceDiTSimple", inputs: { model: ["unet", 0], double_layers: "", single_layers: "22", start_percent: 0, end_percent: 1 } },
+    positive: { class_type: "CLIPTextEncode", inputs: { clip: ["clip", 0], text: r.prompt } },
+    negative: { class_type: "CLIPTextEncode", inputs: { clip: ["clip", 0], text: r.negative } },
+    latent: { class_type: "EmptyFlux2LatentImage", inputs: { width: w, height: h, batch_size: 1 } },
+    sampler: {
+      class_type: "KSampler",
+      inputs: { model: ["slg", 0], seed: r.seed, steps: 25, cfg: 4, sampler_name: "euler", scheduler: "simple", positive: ["positive", 0], negative: ["negative", 0], latent_image: ["latent", 0], denoise: 1 },
+    },
   };
   g.decode = { class_type: "VAEDecode", inputs: { samples: ["sampler", 0], vae: ["vae", 0] } };
   let image: Link = ["decode", 0];
@@ -137,7 +137,7 @@ export function progressText(p: Progress): string {
     case "queued":
       return `順番を待っています(前に ${p.ahead} 件 · ${p.seconds}秒)`;
     case "running":
-      return `清書しています(${p.seconds}秒。1枚に6分ほどかかります)`;
+      return `清書しています(${p.seconds}秒)`;
     case "download":
       return "画像を受け取っています";
   }
@@ -150,23 +150,9 @@ interface HistoryEntry {
 
 type Queue = { queue_running: unknown[][]; queue_pending: unknown[][] };
 
-/** 画像を ComfyUI の input フォルダーの boreas に送る(同じ名前なら上書きする) */
-export async function uploadImage(s: Url, name: string, bytes: Uint8Array): Promise<string> {
-  const form = new FormData();
-  const type = /\.jpe?g$/i.test(name) ? "image/jpeg" : /\.webp$/i.test(name) ? "image/webp" : "image/png";
-  form.append("image", new Blob([bytes as BlobPart], { type }), name);
-  form.append("subfolder", "boreas");
-  form.append("overwrite", "true");
-  const { "Content-Type": _, ...rest } = headers(s);
-  const res = await fetch(`${base(s)}/upload/image`, { method: "POST", headers: rest, body: form });
-  if (!res.ok) throw new Error(`画像を ComfyUI に送れませんでした(${res.status})`);
-  const out = (await res.json()) as { name: string; subfolder?: string };
-  return out.subfolder ? `${out.subfolder}/${out.name}` : out.name;
-}
-
 /**
  * ComfyUI に別のモデルが載っていれば外す。
- * 別のモデル(MOSS-Image など)を載せたまま MiniMax-H3-Image を動かすと、GPU のメモリを使い切って PC ごと固まったことがあった(Euros)。
+ * 大きいモデルを2つ載せると、GPU のメモリを使い切って PC ごと固まったことがあった(Euros)。
  */
 async function freeOtherModels(s: Url, m: ComfyModels, onProgress: (p: Progress) => void): Promise<void> {
   const history = await getJson<Record<string, { prompt?: unknown[] }>>(s, "/history?max_items=1").catch(() => ({}) as Record<string, { prompt?: unknown[] }>);
