@@ -1,5 +1,6 @@
 import { fetch } from "@tauri-apps/plugin-http";
 import type { Settings } from "../types";
+import { TimeoutError, withTimeout } from "./timeout";
 
 // ComfyUI で清書する(MOSS-Image)。待ち方は Euros の src/lib/comfy と同じ。
 
@@ -47,13 +48,31 @@ function headers(s: Url): Record<string, string> {
   }
 }
 
-async function getJson<T>(s: Url, path: string): Promise<T> {
-  const res = check(await fetch(`${api(s)}${path}`, { headers: headers(s) }));
-  if (!res.ok) throw new StatusError(`ComfyUI エラー ${res.status}`);
-  return (await res.json()) as T;
+/** 応答を待つ時間の上限。モデルの読み込み中は、ComfyUI の応答が遅くなることがある */
+const REPLY_MS = 60_000;
+/** 復旧や中断の確認で、応答を待つ時間の上限 */
+const SHORT_REPLY_MS = 10_000;
+/** 画像を受け取り終えるまでの時間の上限 */
+const DOWNLOAD_MS = 120_000;
+
+function getJson<T>(s: Url, path: string, signal?: AbortSignal, ms = REPLY_MS): Promise<T> {
+  return withTimeout(
+    ms,
+    async (stop) => {
+      const res = check(await fetch(`${api(s)}${path}`, { headers: headers(s), signal: stop }));
+      if (!res.ok) throw new StatusError(`ComfyUI エラー ${res.status}`);
+      return (await res.json()) as T;
+    },
+    signal,
+  );
 }
 
-const post = async (s: Url, path: string, body: unknown) => check(await fetch(`${api(s)}${path}`, { method: "POST", headers: headers(s), body: JSON.stringify(body) }));
+/** 送って、応答の JSON を受け取る(JSON でなければ {}) */
+const post = (s: Url, path: string, body: unknown, ms = REPLY_MS) =>
+  withTimeout(ms, async (stop) => {
+    const res = check(await fetch(`${api(s)}${path}`, { method: "POST", headers: headers(s), body: JSON.stringify(body), signal: stop }));
+    return { ok: res.ok, status: res.status, json: (await res.json().catch(() => ({}))) as unknown };
+  });
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -73,6 +92,8 @@ const REOPEN_CHECK_MS = 15_000;
 const REOPEN_LIMIT_MS = 60 * 60_000;
 /** 別の PC の ComfyUI と通信できなくなったとき、メンテナンスの表示に変わるか、つながり直すのを待つ長さ */
 const RECONNECT_MS = 60_000;
+/** つながるのに応答がないとき、待つ長さ。ComfyUI が忙しいだけのことがあるので、長めに待つ */
+const UNRESPONSIVE_MS = 10 * 60_000;
 
 /** メンテナンスが終わるまで待つ。起動の途中でつながらない間も待つ */
 async function waitForReopen(s: Url, signal: AbortSignal, onProgress: (p: Progress) => void): Promise<void> {
@@ -81,7 +102,7 @@ async function waitForReopen(s: Url, signal: AbortSignal, onProgress: (p: Progre
   for (;;) {
     stopIfAborted(signal);
     if (Date.now() - checked >= REOPEN_CHECK_MS) {
-      const open = await getJson(s, "/queue").then(
+      const open = await getJson(s, "/queue", signal, SHORT_REPLY_MS).then(
         () => true,
         () => false,
       );
@@ -118,8 +139,8 @@ const FILES = {
 
 export type ComfyModels = Record<keyof typeof FILES, string>;
 
-async function modelsOf(s: Url, node: string, input: string): Promise<string[]> {
-  const info = await getJson<Record<string, { input: { required: Record<string, unknown[]> } }>>(s, `/object_info/${node}`);
+async function modelsOf(s: Url, node: string, input: string, signal: AbortSignal): Promise<string[]> {
+  const info = await getJson<Record<string, { input: { required: Record<string, unknown[]> } }>>(s, `/object_info/${node}`, signal);
   const spec = info[node]?.input.required[input] ?? [];
   if (Array.isArray(spec[0])) return spec[0] as string[];
   return ((spec[1] as { options?: string[] } | undefined)?.options ?? []) as string[];
@@ -127,14 +148,14 @@ async function modelsOf(s: Url, node: string, input: string): Promise<string[]> 
 
 /** ComfyUI にある MOSS-Image のファイルを探す。足りなければ、足りないファイルを示すエラーにする。メンテナンス中なら、終わるのを待つ */
 export function detectModels(s: Url, signal: AbortSignal, onProgress: (p: Progress) => void): Promise<ComfyModels> {
-  return throughMaintenance(s, signal, onProgress, () => findModels(s));
+  return throughMaintenance(s, signal, onProgress, () => findModels(s, signal));
 }
 
-async function findModels(s: Url): Promise<ComfyModels> {
+async function findModels(s: Url, signal: AbortSignal): Promise<ComfyModels> {
   const keys = Object.keys(FILES) as (keyof typeof FILES)[];
   const found = await Promise.all(
     keys.map(async (k) => {
-      const list = (await modelsOf(s, FILES[k].node, FILES[k].input)).filter((m) => !/turbo/i.test(m));
+      const list = (await modelsOf(s, FILES[k].node, FILES[k].input, signal)).filter((m) => !/turbo/i.test(m));
       return FILES[k].prefixes.map((p) => list.find((m) => m.startsWith(p))).find(Boolean);
     }),
   );
@@ -260,7 +281,7 @@ export interface RefineResult {
 class ResultError extends Error {}
 
 /** 終わった仕事の画像を受け取る */
-async function download(s: Url, h: HistoryEntry): Promise<Uint8Array> {
+async function download(s: Url, h: HistoryEntry, signal: AbortSignal): Promise<Uint8Array> {
   if (h.status?.status_str !== "success") {
     const e = h.status?.messages?.find(([k]) => k === "execution_error")?.[1];
     throw new ResultError(`清書できませんでした:${e?.exception_message?.trim() ?? "ComfyUI のログを確認してください"}`);
@@ -268,9 +289,15 @@ async function download(s: Url, h: HistoryEntry): Promise<Uint8Array> {
   const im = h.outputs?.[SAVE_NODE]?.images?.[0];
   if (!im) throw new ResultError("ComfyUI から画像を受け取れませんでした");
   const q = new URLSearchParams({ filename: im.filename, subfolder: im.subfolder, type: im.type });
-  const file = check(await fetch(`${api(s)}/view?${q}`, { headers: headers(s) }));
-  if (!file.ok) throw new ResultError(`画像を受け取れませんでした(${file.status})`);
-  return new Uint8Array(await file.arrayBuffer());
+  return withTimeout(
+    DOWNLOAD_MS,
+    async (stop) => {
+      const file = check(await fetch(`${api(s)}/view?${q}`, { headers: headers(s), signal: stop }));
+      if (!file.ok) throw new ResultError(`画像を受け取れませんでした(${file.status})`);
+      return new Uint8Array(await file.arrayBuffer());
+    },
+    signal,
+  );
 }
 
 /** 1枚清書して PNG で受け取る。中断すると ComfyUI 側の処理も止める。メンテナンスで止まったら、終わるのを待って、同じ内容を送り直す */
@@ -288,17 +315,24 @@ async function submit(s: Url, models: ComfyModels, workflow: Graph, onProgress: 
   // 共有のサーバーでは、ほかの人が使っているモデルを外さない(ComfyUI が自分で入れ替える)
   if (comfyIsLocal(s.comfyUrl)) await freeOtherModels(s, models, onProgress);
   const res = await post(s, "/prompt", { prompt: workflow, client_id: "boreas" });
-  const sent = (await res.json().catch(() => ({}))) as { prompt_id?: string; error?: { message?: string } };
+  const sent = res.json as { prompt_id?: string; error?: { message?: string } };
   if (!res.ok || !sent.prompt_id) throw new Error(`ComfyUI が受け付けませんでした:${sent.error?.message ?? `ComfyUI エラー ${res.status}`}`);
   return sent.prompt_id;
 }
 
 /** 受付番号の仕事が、ComfyUI の履歴にも待ちの列にもない(ComfyUI が起動し直して、仕事が消えた) */
-async function isLost(s: Url, id: string): Promise<boolean> {
+async function isLost(s: Url, id: string, signal: AbortSignal): Promise<boolean> {
   // 列を先に見る。逆だと、2つを見る間に終わった仕事を、消えたと間違える
-  const q = await getJson<Queue>(s, "/queue");
+  const q = await getJson<Queue>(s, "/queue", signal);
   if ([...q.queue_running, ...q.queue_pending].some((x) => x[1] === id)) return false;
-  return !(await getJson<Record<string, HistoryEntry>>(s, `/history/${id}`))[id];
+  return !(await getJson<Record<string, HistoryEntry>>(s, `/history/${id}`, signal))[id];
+}
+
+/** 仕事を取り消す。処理中なら止める */
+async function cancel(s: Url, id: string): Promise<void> {
+  await post(s, "/queue", { delete: [id] }, SHORT_REPLY_MS).catch(() => undefined);
+  const q = await getJson<Queue>(s, "/queue", undefined, SHORT_REPLY_MS).catch(() => null);
+  if (q?.queue_running.some((x) => x[1] === id)) await post(s, "/interrupt", { prompt_id: id }, SHORT_REPLY_MS).catch(() => undefined);
 }
 
 /** 仕事が終わるのを待って、画像を受け取る。ComfyUI が起動し直して仕事が消えていたら null */
@@ -314,20 +348,20 @@ async function receive(s: Url, id: string, signal: AbortSignal, onProgress: (p: 
 
   for (;;) {
     if (signal.aborted) {
-      await post(s, "/queue", { delete: [id] }).catch(() => undefined);
-      const q = await getJson<Queue>(s, "/queue").catch(() => ({ queue_running: [], queue_pending: [] }));
-      if (q.queue_running.some((x) => x[1] === id)) await post(s, "/interrupt", { prompt_id: id }).catch(() => undefined);
+      // 応答がなくてもすぐ中断できるよう、取り消しは待たない
+      void cancel(s, id);
       stopIfAborted(signal);
     }
     try {
-      if (offline && (await isLost(s, id))) return null;
-      const h = (await getJson<Record<string, HistoryEntry>>(s, `/history/${id}`))[id];
+      if (offline && (await isLost(s, id, signal))) return null;
+      const h = (await getJson<Record<string, HistoryEntry>>(s, `/history/${id}`, signal))[id];
       offline = 0;
       if (h) {
         onProgress({ phase: "download" });
-        return await download(s, h);
+        return await download(s, h, signal);
       }
     } catch (e) {
+      if (signal.aborted) continue;
       if (e instanceof MaintenanceError) {
         await waitForReopen(s, signal, onProgress).catch((x: unknown) => {
           if (!signal.aborted) throw x;
@@ -341,7 +375,8 @@ async function receive(s: Url, id: string, signal: AbortSignal, onProgress: (p: 
       if (e instanceof StatusError || e instanceof ResultError) throw e;
       offline ||= Date.now();
       // この PC の ComfyUI なら、終了したとみなしてすぐ知らせる
-      if (comfyIsLocal(s.comfyUrl) || Date.now() - offline > RECONNECT_MS)
+      const limit = e instanceof TimeoutError ? UNRESPONSIVE_MS : comfyIsLocal(s.comfyUrl) ? 0 : RECONNECT_MS;
+      if (!limit || Date.now() - offline > limit)
         throw new Error(`清書の途中で ComfyUI との接続が切れました。ComfyUI が終了していないか確認してください(${e instanceof Error ? e.message : String(e)})`);
       onProgress({ phase: "reconnect" });
       await sleep(2000, signal);
@@ -349,7 +384,7 @@ async function receive(s: Url, id: string, signal: AbortSignal, onProgress: (p: 
     }
     if (Date.now() - checked > 3_000) {
       checked = Date.now();
-      const q = await getJson<Queue>(s, "/queue").catch(() => null);
+      const q = await getJson<Queue>(s, "/queue", signal).catch(() => null);
       if (q) {
         const mine = q.queue_running.some((x) => x[1] === id);
         // 待ちの列は番号(先頭の値)の小さい順に処理される

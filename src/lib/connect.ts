@@ -1,4 +1,5 @@
 import { fetch } from "@tauri-apps/plugin-http";
+import { withTimeout } from "./timeout";
 
 /** 相手から応答はあったが、失敗だった */
 export class HttpError extends Error {
@@ -10,10 +11,12 @@ export class HttpError extends Error {
 const trim = (url: string) => url.trim().replace(/\/+$/, "");
 
 /** ComfyUI と Ollama は Origin ヘッダーを検査するので、相手自身のオリジンを名乗る */
-async function getJson<T>(url: string): Promise<T> {
-  const r = await fetch(url, { method: "GET", headers: { Origin: new URL(url).origin }, connectTimeout: 5000 });
-  if (!r.ok) throw new HttpError(r.status);
-  return (await r.json()) as T;
+function getJson<T>(url: string): Promise<T> {
+  return withTimeout(15_000, async (signal) => {
+    const r = await fetch(url, { method: "GET", headers: { Origin: new URL(url).origin }, connectTimeout: 5000, signal });
+    if (!r.ok) throw new HttpError(r.status);
+    return (await r.json()) as T;
+  });
 }
 
 /** ComfyUI の版と GPU */
