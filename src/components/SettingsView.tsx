@@ -42,7 +42,7 @@ export function SettingsView({ settings, onChange }: { settings: Settings; onCha
       const st = await comfyStats(settings.comfyUrl);
       setComfy({ ok: true, text: `接続できました(ComfyUI ${st.version}${st.gpu ? ` · ${st.gpu}` : ""})` });
     } catch (e) {
-      setComfy({ ok: false, text: `接続できません。ComfyUI が起動しているか確認してください。(${message(e)})` });
+      setComfy({ ok: false, text: `接続できません(${settings.comfyUrl})。その PC で ComfyUI が起動しているか、URL が合っているかを確認してください。(${message(e)})` });
     }
   };
 
@@ -138,7 +138,7 @@ export function SettingsView({ settings, onChange }: { settings: Settings; onCha
 
       <section className="card">
         <h3>清書(ComfyUI)</h3>
-        <Field label="ComfyUI の URL" value={settings.comfyUrl} onChange={(v) => onChange({ ...settings, comfyUrl: v })} />
+        <Field label="ComfyUI の URL(同じネットワークの別の PC なら http://192.168.x.x:8188)" value={settings.comfyUrl} onChange={(v) => onChange({ ...settings, comfyUrl: v })} />
         <div className="row">
           <button onClick={() => void checkComfy()}>接続確認</button>
           {statusLine(comfy)}
