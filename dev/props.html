@@ -63,7 +63,11 @@ for (const e of [...samples, ...(input.equipment ?? [])]) {
     const prop = { ...shape, ...propPlacement(shape.kind, hold), color: 0, holder: hold ? { person: 0, side: "r" } : null, x: 0.6, z: 0.5, yaw: 0 };
     await stage.setState({ people: [person], creatures: [], props: [prop], contacts: [] }, null);
     const fig = document.createElement("figure");
-    fig.innerHTML = `<img src="${URL.createObjectURL(new Blob([await stage.capture(480, 480)], { type: "image/png" }))}"><figcaption>${e.name}(${hold ? "持つ" : "床"})</figcaption>`;
+    const img = document.createElement("img");
+    img.src = URL.createObjectURL(new Blob([await stage.capture(480, 480)], { type: "image/png" }));
+    const caption = document.createElement("figcaption");
+    caption.textContent = `${e.name}(${hold ? "持つ" : "床"})`;
+    fig.append(img, caption);
     document.getElementById("grid").append(fig);
   }
 }
