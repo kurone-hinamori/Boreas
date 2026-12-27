@@ -38,8 +38,6 @@ export const eurosFileBytes = async (id: string, file: string) => new Uint8Array
 
 /** Euros の装備品(読むだけ) */
 export const listEurosEquipment = () => invoke<EurosEquipment[]>("list_euros_equipment");
-/** 装備品の画像(デザイン)の中身 */
-export const equipmentFileBytes = async (id: string, file: string) => new Uint8Array(await invoke<ArrayBuffer>("load_euros_equipment_file", { id, file }));
 
 export const listSceneData = () => invoke<Scene[]>("list_scenes");
 export const loadScene = (id: string) => invoke<Scene>("load_scene", { id });

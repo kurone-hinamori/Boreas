@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8" /><title>清書の位置とプロンプトの確認</title>
+<style>body{margin:0;padding:8px;font:12px sans-serif;background:#fff}#grid{display:flex;flex-wrap:wrap;gap:8px}figure{margin:0}pre{white-space:pre-wrap;font-size:11px}#c{display:none}</style></head>
+<body>
+<!--
+  開発用:3D の下絵から計算した位置(BBOX)を下絵の上に描いて確かめる。npm run dev で http://localhost:1430/dev/refine.html を開く。
+  window.__input = { scenes: { <名前>: scene.json }, characters, equipment, places } を渡すと、その場面を使う(dev/verify/capture.mjs)。
+  なければ、向き・ポーズ・画面の端で切れた人物を並べた場面を使う。結果は window.out(dev/verify/refine.mjs で清書できる)
+-->
+<canvas id="c"></canvas>
+<div id="grid"></div>
+<pre id="log"></pre>
+<script type="module">
+import { DEFAULT_CAMERA, Stage } from "/src/lib/stage.ts";
+import { FRAMES, newScene, normalizeScene, sketchSize } from "/src/lib/scene.ts";
+import { buildPrompt, promptText } from "/src/lib/prompt.ts";
+import { drawSize, refineWorkflow } from "/src/lib/comfy.ts";
+
+const log = (t) => (document.getElementById("log").textContent += t + "\n");
+const input = window.__input ?? {};
+const text = (en = "") => ({ ja: "", en });
+const person = (patch) => ({ characterId: "a", revisionId: null, name: "人物", figure: "female_standard", heightCm: 158, x: 0, z: 0, rotation: 0, pose: "stand", headYaw: 0, headPitch: 0, color: 0, hands: { l: "auto", r: "auto" }, ik: {}, gaze: { kind: "manual" }, action: text(), expression: text(), ...patch });
+const demo = () => {
+  const s = { ...newScene("向きとポーズ"), frame: "landscape" };
+  s.people = [
+    person({ x: -1.5, rotation: 90, name: "右向き" }),
+    person({ x: -0.5, rotation: 180, color: 1, pose: "wave", name: "後ろ向き" }),
+    person({ x: 0.5, rotation: -45, color: 2, pose: "wave", name: "左前" }),
+    person({ x: 2.6, color: 3, name: "右端で切れる" }),
+  ];
+  s.camera = { ...DEFAULT_CAMERA, distance: 5 };
+  return s;
+};
+const characters = input.characters ?? { a: { id: "a", profile: { name: "人物", gender: "女性", age: "20" }, appearance: { hair: text("short black hair"), outfit: text("a gray suit") } } };
+const scenes = input.scenes ?? { demo: demo() };
+const out = { designs: [], scenes: {} };
+const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+const stage = new Stage(document.getElementById("c"));
+
+for (const [key, raw] of Object.entries(scenes)) {
+  const s = normalizeScene(raw);
+  const place = s.place ? (input.places?.[s.place.id] ?? null) : null;
+  const [w, h] = sketchSize(s.frame);
+  stage.resize(w, h);
+  stage.setCamera(s.camera);
+  await stage.setState({ ...s, place }, null);
+  stage.setCamera(s.camera);
+  const png = await stage.capture(w, h);
+  const { width, height } = FRAMES[s.frame];
+  const size = drawSize(width, height);
+  const layout = stage.layout(width / height);
+  const again = await stage.capture(w, h);
+  if (again.length !== png.length || again.some((v, i) => v !== png[i])) log(`${key}: 位置の計算で、下絵が変わりました`);
+  const made = buildPrompt(s, characters, input.equipment ?? {}, place && { place, visible: stage.visibleFurniture(width / height) }, layout, size);
+  // 下絵の上に、渡す枠を描く
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  canvas.style.width = `${w / 2.5}px`;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(await createImageBitmap(new Blob([png], { type: "image/png" })), 0, 0);
+  ctx.lineWidth = 3;
+  for (const it of JSON.parse(made.prompt).items) {
+    const [t, l, b, r] = it.bbox.map((v, i) => (i % 2 ? ((v + size[0] / 2) / size[0]) * w : ((v + size[1] / 2) / size[1]) * h));
+    ctx.strokeStyle = { character: "#e02020", object: "#0080ff", text: "#00a040" }[it.label];
+    ctx.strokeRect(l, t, r - l, b - t);
+  }
+  const fig = document.createElement("figure");
+  const cap = document.createElement("figcaption");
+  cap.textContent = `${key}(赤=登場人物・青=物・緑=文字)`;
+  fig.append(canvas, cap);
+  document.getElementById("grid").append(fig);
+  log(`\n■ ${key} 向き ${JSON.stringify(layout.people.map((p) => Math.round(p.facing)))} 写っていない ${JSON.stringify(made.outside)}\n${promptText(made)}`);
+  out.scenes[key] = { title: s.title, sketch: b64(png), prompt: made.prompt, workflow: refineWorkflow({ unet: "UNET", clip: "CLIP", vae: "VAE" }, { ...made, width, height, seed: 0 }) };
+}
+window.out = out;
+window.done = true;
+</script>
+</body>
+</html>

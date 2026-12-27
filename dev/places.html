@@ -7,7 +7,7 @@
 <!--
   開発用:場所(部屋・家具)の確かめ。確かめる部屋(鈴の部屋)と、同じ部屋の2つの場面(机に向かう・ベッドに腰かける)の下絵を並べる。
   npm run dev で http://localhost:1430/dev/places.html を開く。
-  ?out=1 で、場面ごとの下絵(清書と同じ大きさ)・見える家具・プロンプト・渡す画像と、部屋・家具のデザインのプロンプトを window.out に出す。
+  ?out=1 で、場面ごとの下絵(清書と同じ大きさ)・見える家具・プロンプトと、部屋・家具のデザインのプロンプトを window.out に出す。
   window.__input = { characters }(Euros のキャラクター)を渡すと、それでプロンプトを作る
 -->
 <canvas id="c" width="640" height="480" style="display:none"></canvas>
@@ -19,9 +19,10 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { Stage, DEFAULT_CAMERA } from "/src/lib/stage.ts";
 import { checkPlace, newPlace, seatPose, FURNITURE_KINDS } from "/src/lib/place.ts";
-import { buildPrompt, newScene, referencesOf, sketchSize, FRAMES } from "/src/lib/scene.ts";
-import { roomDesignPrompt, furnitureDesignPrompt, DESIGN_SIZE } from "/src/lib/design.ts";
-import { refineWorkflow } from "/src/lib/comfy.ts";
+import { newScene, sketchSize, FRAMES } from "/src/lib/scene.ts";
+import { buildPrompt, promptText } from "/src/lib/prompt.ts";
+import { roomDesignPrompt, furnitureDesignPrompt, DESIGN_NEGATIVE, DESIGN_SIZE } from "/src/lib/design.ts";
+import { drawSize, refineWorkflow } from "/src/lib/comfy.ts";
 import { PlanView } from "/src/components/PlanView.tsx";
 
 const q = new URLSearchParams(location.search);
@@ -100,7 +101,7 @@ const out = { place, warnings, designs: [], scenes: {} };
 
 // 部屋・家具のデザインのプロンプト
 const models = { unet: "UNET", clip: "CLIP", vae: "VAE" };
-const design = (file, prompt, [width, height]) => ({ file, prompt, workflow: refineWorkflow(models, { prompt, width, height, seed: 0, images: [] }) });
+const design = (file, prompt, [width, height]) => ({ file, prompt, workflow: refineWorkflow(models, { prompt, negative: DESIGN_NEGATIVE, width, height, seed: 0 }) });
 out.designs.push(design(place.design.file, roomDesignPrompt(place), DESIGN_SIZE.room));
 for (const x of place.furniture) out.designs.push(design(x.design.file, furnitureDesignPrompt(x, place), DESIGN_SIZE.furniture));
 
@@ -116,13 +117,12 @@ for (const [key, s] of Object.entries(scenes)) {
   const png = await stage.capture(w, h);
   const visible = stage.visibleFurniture(w / h);
   const room = { place, visible };
-  const refs = referencesOf(s, characters, {}, room);
-  const prompt = buildPrompt(s, characters, {}, room);
-  show(png, `${s.title}(見える家具:${visible.map((v) => byId(v.id).name.ja + (v.ratio < 0.5 ? "(一部)" : "")).join("・") || "なし"})`, q.get("out") ? w / 2 : w);
-  log(`\n■ ${s.title}\n見える家具:${JSON.stringify(visible)}\n渡す画像:${JSON.stringify(refs.list)}\n${prompt}`);
   const { width, height } = FRAMES[s.frame];
-  const workflow = refineWorkflow(models, { prompt, width, height, seed: 0, images: ["IMAGE_0", ...refs.list.map((_, i) => `IMAGE_${i + 1}`)] });
-  out.scenes[key] = { title: s.title, sketch: b64(png), visible, refs: refs.list, prompt, workflow, scene: s };
+  const made = buildPrompt(s, characters, {}, room, stage.layout(width / height), drawSize(width, height));
+  show(png, `${s.title}(見える家具:${visible.map((v) => byId(v.id).name.ja + (v.ratio < 0.5 ? "(一部)" : "")).join("・") || "なし"})`, q.get("out") ? w / 2 : w);
+  log(`\n■ ${s.title}\n見える家具:${JSON.stringify(visible)}\n${promptText(made)}`);
+  const workflow = refineWorkflow(models, { ...made, width, height, seed: 0 });
+  out.scenes[key] = { title: s.title, sketch: b64(png), visible, prompt: made.prompt, workflow, scene: s };
   // 間取り図の上の人物とカメラ
   const yaw = s.camera.yaw;
   const cp = { x: s.camera.targetX + s.camera.distance * Math.cos((s.camera.pitch * Math.PI) / 180) * Math.sin((yaw * Math.PI) / 180), z: s.camera.targetZ + s.camera.distance * Math.cos((s.camera.pitch * Math.PI) / 180) * Math.cos((yaw * Math.PI) / 180) };

@@ -18,7 +18,8 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { CoverLayout } from "/src/components/CoverLayout.tsx";
 import { coverJpeg, coverTextBoxes, newCover, overlaysCoverText, TEXT_ROLES } from "/src/lib/cover.ts";
-import { buildPrompt, newScene, normalizeScene } from "/src/lib/scene.ts";
+import { newScene, normalizeScene } from "/src/lib/scene.ts";
+import { buildPrompt } from "/src/lib/prompt.ts";
 
 const log = (t) => (document.getElementById("log").textContent += t + "\n");
 const grid = document.getElementById("grid");
@@ -35,10 +36,11 @@ const author = input.author ?? "北風ハル";
   const { cover: _, ...old } = { ...fresh, frame: "cover" };
   const opened = normalizeScene(old);
   const set = newCover(fresh.title, author);
-  const lastLine = (s) => buildPrompt(s, {}).split("\n").pop();
-  say0(`新しい場面:frame=${fresh.frame} cover=${JSON.stringify(fresh.cover)} → プロンプトの最後「${lastLine(fresh)}」`);
-  say0(`前からある場面(cover なし)を開く:cover=${JSON.stringify(opened.cover)} → プロンプトの最後「${lastLine(opened)}」`);
-  say0(`「表紙の文字を設定する」を押した直後:boxes=${set.boxes.length} 重ねる=${overlaysCoverText(set)} → プロンプトの最後「${lastLine({ ...fresh, cover: set })}」`);
+  const none = { people: [], creatures: [], props: [], furniture: {}, openings: [] };
+  const lastLine = (s) => JSON.parse(buildPrompt(s, {}, {}, null, none, [1056, 1696]).prompt).summary.caption.split("\n").at(-2);
+  say0(`新しい場面:frame=${fresh.frame} cover=${JSON.stringify(fresh.cover)} → プロンプトの文字の行「${lastLine(fresh)}」`);
+  say0(`前からある場面(cover なし)を開く:cover=${JSON.stringify(opened.cover)} → プロンプトの文字の行「${lastLine(opened)}」`);
+  say0(`「表紙の文字を設定する」を押した直後:boxes=${set.boxes.length} 重ねる=${overlaysCoverText(set)} → プロンプトの文字の行「${lastLine({ ...fresh, cover: set })}」`);
 }
 
 // ① 画面の操作

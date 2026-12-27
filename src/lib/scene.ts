@@ -1,32 +1,9 @@
-import { BODY_PARTS, type FigureId, PERSON_COLORS } from "./figures";
-import { type PoseId, POSES } from "./poses";
-import { type EurosEquipment, PROP_COLORS, PROP_KINDS } from "./props";
-import {
-  CREATURE_FORMS,
-  CREATURE_PARTS,
-  type CreatureBody,
-  DEFAULT_JOINTS,
-  defaultBody,
-  exaggeratedSize,
-  guessForm,
-  isExaggerated,
-  NO_EXAGGERATION,
-  parseBody,
-  SIZE_LABELS,
-  STANCES,
-  type StageCreature,
-} from "./creatures";
-import { FURNITURE_KINDS, furnitureColor, type Place, ROOM_COLORS, seatAt, type Visible } from "./place";
-import { type CoverSettings, coverTextLines } from "./cover";
+import { type FigureId, PERSON_COLORS } from "./figures";
+import { type CreatureBody, DEFAULT_JOINTS, defaultBody, guessForm, parseBody, type StageCreature } from "./creatures";
+import type { CoverSettings } from "./cover";
 import { DEFAULT_CAMERA, isCreatureTarget, type StageCamera, type StageContact, type StagePerson, type StageProp } from "./stage";
 
-/**
- * 清書に渡す画像の数の上限(Picture 1 の下絵を含む)。部屋・家具のデザインは、見えている割合の大きい物からこの数まで渡し、残りは文章で伝える。
- * M4 の検証で、6枚は1枚6〜15分で描けたが、8枚では1時間たっても終わらず ComfyUI が応答しなくなった(このPCのGPU)
- */
-export const MAX_PICTURES = 6;
-
-/** 場面に置ける登場人物(人物と、人ではない登場人物を合わせて)の数(参照画像の数と、描き分けの安定性から) */
+/** 場面に置ける登場人物(人物と、人ではない登場人物を合わせて)の数(色の数と、描き分けの安定性から) */
 export const MAX_CHARACTERS = PERSON_COLORS.length;
 
 /** scene.json の形の版。形を変えたら上げる */
@@ -41,7 +18,7 @@ export const FRAMES = {
 
 export type FrameId = keyof typeof FRAMES;
 
-/** 下絵の大きさ。清書では約1MPにそろえて渡すので、それより少し大きく撮る */
+/** 下絵の大きさ。清書には画像ではなく位置(BBOX)を渡すので、確かめに使える大きさで撮る */
 export function sketchSize(frame: FrameId): [number, number] {
   const { width, height } = FRAMES[frame];
   const k = Math.sqrt(1_300_000 / (width * height));
@@ -101,7 +78,7 @@ export interface Take {
   result: string | null;
   seed: number;
   prompt: string;
-  /** Picture 2 以降に渡したシート(Euros のキャラクター、または装備品の id と版の id) */
+  /** 清書に渡した画像(シートやデザイン)。v0.6.0 までの MiniMax-H3-Image の清書だけ。いまは画像を渡さないので空 */
   sheets: ({ characterId: string; revisionId: string | null } | { equipmentId: string; revisionId: string | null } | { placeId: string; furnitureId?: string; design: string })[];
   /** ComfyUI に送ったワークフロー(API 形式) */
   workflow?: unknown;
@@ -231,7 +208,7 @@ export function removeProp(s: Scene, index: number): Scene {
 /** Boreas が使う分だけの Euros のキャラクター(形は Euros の docs/character-format.md) */
 export interface EurosCharacter {
   id: string;
-  profile?: { name?: string; gender?: string };
+  profile?: { name?: string; gender?: string; age?: string };
   style?: string;
   appearance?: Partial<Record<string, Partial<Text>>>;
   sheet?: { notHuman?: boolean };
@@ -336,226 +313,7 @@ export function changeForm(body: CreatureBody, form: CreatureBody["form"]): Crea
   return { ...body, form, size: Object.fromEntries(Object.entries(d.size).map(([k, v]) => [k, body.size[k] ?? v])) };
 }
 
-// ---------------------------------------------------------------- 清書に渡す画像
-
-/** Picture 2 以降に渡す画像:人物のシート(人物の順)→ 人ではない登場人物のシート → 装備品のデザイン → 部屋のデザイン → 家具のデザイン */
-export type Reference =
-  | { kind: "character"; characterId: string; revisionId: string; image: string }
-  | { kind: "equipment"; equipmentId: string; revisionId: string | null; image: string }
-  | { kind: "place"; placeId: string; image: string }
-  | { kind: "furniture"; placeId: string; furnitureId: string; image: string };
-
-/** 場面の場所と、いまのカメラから見える家具 */
-export interface Room {
-  place: Place;
-  visible: Visible[];
-}
-
-export interface References {
-  /** 渡す画像の順(シートがない登場人物は null) */
-  list: (Reference | null)[];
-  /** 登場人物と装備品が、何番目の画像か(Picture n の n) */
-  person: number[];
-  creature: number[];
-  equipment: Record<string, number>;
-  /** 部屋のデザインと家具のデザイン(渡さないときはない) */
-  room?: number;
-  furniture: Record<string, number>;
-}
-
-/** 見えている家具を、見えている割合の大きい順に */
-export const visibleOrder = (room: Room) =>
-  [...room.visible]
-    .sort((a, b) => b.ratio - a.ratio)
-    .map((v) => room.place.furniture.find((f) => f.id === v.id))
-    .filter((f) => !!f);
-
-export function referencesOf(scene: Scene, characters: Record<string, EurosCharacter>, equipment: Record<string, EurosEquipment> = {}, room?: Room | null): References {
-  const list: (Reference | null)[] = [];
-  const sheetOf = (characterId: string): Reference | null => {
-    const c = characters[characterId];
-    const sh = c ? currentSheet(c) : null;
-    return sh ? { kind: "character", characterId, ...sh } : null;
-  };
-  // Picture 1 は下絵なので、list の n 番目(0 から)は Picture n + 2
-  const person = scene.people.map((p) => list.push(sheetOf(p.characterId)) + 1);
-  const creature = (scene.creatures ?? []).map((c) => list.push(sheetOf(c.characterId)) + 1);
-  const eq: Record<string, number> = {};
-  for (const pr of scene.props) {
-    const e = pr.equipment && equipment[pr.equipment.id];
-    if (!e?.image || eq[e.id]) continue;
-    eq[e.id] = list.push({ kind: "equipment", equipmentId: e.id, revisionId: null, image: e.image }) + 1;
-  }
-  // 部屋と家具のデザインは、上限(MAX_PICTURES)まで。見えない家具のデザインは渡さない
-  const full = () => list.length + 1 >= MAX_PICTURES;
-  const roomPicture = room?.place.design && !full() ? list.push({ kind: "place", placeId: room.place.id, image: room.place.design.file }) + 1 : undefined;
-  const furniture: Record<string, number> = {};
-  for (const f of room ? visibleOrder(room) : []) {
-    if (!f.design || full()) continue;
-    furniture[f.id] = list.push({ kind: "furniture", placeId: room!.place.id, furnitureId: f.id, image: f.design.file }) + 1;
-  }
-  return { list, person, creature, equipment: eq, room: roomPicture, furniture };
-}
-
-// ---------------------------------------------------------------- 清書のプロンプト
-
-const LOOK_KEYS = ["hair", "eyes", "face", "skin", "body", "outfit", "accessories", "equipment"];
-
-/** 外見の英語をつなげる(Picture 2 のシートと同じ見た目を言葉でも伝える)。人ではない登場人物は、項目を決めずにすべて */
-export function lookOf(c: EurosCharacter): string {
-  const keys = isNotHuman(c) ? Object.keys(c.appearance ?? {}).filter((k) => k !== "height") : LOOK_KEYS;
-  return keys
-    .map((k) => clean(c.appearance?.[k]?.en))
-    .filter(Boolean)
-    .join("; ");
-}
-
-/** 文の終わりの句点を取る(つなげたときに ".;" や ".." にならないように) */
-const clean = (s: string | undefined) => (s ?? "").trim().replace(/[\s.。]+$/, "");
-
-const poseEn = (id: PoseId) => POSES.find((p) => p.id === id)?.en ?? "standing";
-
-const colorOf = (p: ScenePerson) => PERSON_COLORS[p.color % PERSON_COLORS.length].en;
-const sideEn = (side: "l" | "r") => (side === "l" ? "left" : "right");
-
-/** 人物を指す言葉(「the RED character」) */
-const who = (people: ScenePerson[], i: number) => (people[i] ? `the ${colorOf(people[i])} character` : "someone");
-const creatureColor = (c: SceneCreature) => PERSON_COLORS[c.color % PERSON_COLORS.length].en;
-const whoCreature = (creatures: SceneCreature[], i: number) => (creatures[i] ? `the ${creatureColor(creatures[i])} creature` : "the creature");
-
-const cm = (m: number) => `${Math.round(m * 100)} cm`;
-
-/** 人ではない登場人物の形と大きさの英語(誇張したら、そう伝える) */
-function creatureShapeEn(c: SceneCreature): string {
-  const size = exaggeratedSize(c.body, c.scale);
-  const dims = Object.keys(CREATURE_FORMS[c.body.form].size).map(
-    (k) => `${cm(size[k] ?? 0)} ${c.body.form === "quadruped" && k === "height" ? "tall at the shoulder" : (SIZE_LABELS[k]?.en ?? k)}`,
-  );
-  const extra: string[] = [];
-  if (c.body.form === "sphere" && c.lift >= 0.05) extra.push(`floating about ${cm(c.lift)} above the ground`);
-  if (c.body.form === "blob" && c.squash >= 0.15) extra.push("squashed flat");
-  if (c.body.form === "blob" && c.squash <= -0.15) extra.push("stretched tall");
-  if (c.body.form === "blob" && c.dent && c.dent.depth > 0) extra.push(`dented in at its ${CREATURE_PARTS[c.dent.part].en}`);
-  if (c.body.form === "quadruped" || c.body.form === "biped") {
-    const stance = STANCES.find((x) => x.id === c.joints.stance);
-    if (stance && stance.id !== "stand") extra.push(stance.en);
-    if (c.joints.mouth >= 0.3) extra.push("mouth open");
-  }
-  const text = `Its body is ${CREATURE_FORMS[c.body.form].en}, about ${dims.join(", ")}${extra.length ? `, ${extra.join(", ")}` : ""}.`;
-  return isExaggerated(c.scale) ? `${text} It is deliberately drawn larger than its real size for emphasis; keep exactly this size.` : text;
-}
-
-const HAND_EN: Record<string, string> = { fist: "clenched in a fist", point: "pointing with the index finger", peace: "making a peace sign", open: "open" };
-
-/**
- * 清書のプロンプト。検証で効いた形(設計書 5.7):
- * Picture 1 = 下絵は位置・ポーズ・向き・カメラだけに使い、素体の体や色は描かない。Picture 2〜 = 人物のシート(色の順)
- */
-export function buildPrompt(scene: Scene, characters: Record<string, EurosCharacter>, equipment: Record<string, EurosEquipment> = {}, room?: Room | null): string {
-  const { people, props, contacts } = scene;
-  const creatures = scene.creatures ?? [];
-  const refs = referencesOf(scene, characters, equipment, room);
-  // 場所の椅子・ソファ・ベッドに座っていれば、その家具に座る。そうでなければ茶色の箱(座面の目安)に座る
-  const seated = (p: ScenePerson) => !!POSES.find((d) => d.id === p.pose)?.seat;
-  const seatOf = (p: ScenePerson) => (seated(p) ? seatAt(room?.place, p.x, p.z) : null);
-  const seat = people.some((p) => seated(p) && !seatOf(p));
-  const total = people.length + creatures.length;
-  const count = total === 1 ? "one character" : `${total} characters`;
-  const isCover = scene.frame === "cover";
-  const textLines = isCover ? coverTextLines(scene.cover?.boxes ?? []) : [];
-  const avoid = ["the figures", "their bare bodies", "the colors of the figures and objects", room ? "the plain flat colors of the walls, floor and furniture" : "the gray floor disc"];
-  const lines = [
-    `Redraw <Picture 1> as a finished, high-quality anime-style light novel ${isCover ? "cover illustration" : "illustration"} with ${count}.`,
-    `<Picture 1> is only a rough 3D sketch of featureless posable figures and simple shapes: use it ONLY for each character's position, pose, body direction, head direction, arm and leg positions, the objects, the sizes and distances, the camera angle and the framing. Keep all of these exactly. Do not draw ${avoid.join(", ")}${seat ? "; the brown box is the chair or seat they sit on" : ""}.`,
-  ];
-  people.forEach((p, i) => {
-    const c = characters[p.characterId];
-    const parts = [
-      `- The ${colorOf(p)} figure is ${c?.profile?.name ? `${c.profile.name}, ` : ""}the character from the character sheet <Picture ${refs.person[i]}>${c && lookOf(c) ? `: ${lookOf(c)}` : ""}.`,
-      `Pose: ${seatOf(p) ? SEAT_EN[seatOf(p)!.kind] : poseEn(p.pose)}${clean(p.action.en) ? `, ${clean(p.action.en)}` : ""}.`,
-    ];
-    const hands = (["l", "r"] as const).filter((side) => HAND_EN[p.hands?.[side] ?? ""]).map((side) => `${sideEn(side)} hand ${HAND_EN[p.hands![side]]}`);
-    if (hands.length) parts.push(`Hands: ${hands.join(", ")}.`);
-    const gaze = p.gaze;
-    if (gaze?.kind === "camera") parts.push("Looking at the viewer.");
-    if (gaze?.kind === "person" && gaze.index !== i && people[gaze.index]) parts.push(`Looking at ${who(people, gaze.index)}.`);
-    if (gaze?.kind === "creature" && creatures[gaze.index]) parts.push(`Looking at ${whoCreature(creatures, gaze.index)}.`);
-    if (clean(p.expression.en)) parts.push(`Expression: ${clean(p.expression.en)}.`);
-    lines.push(parts.join(" "));
-  });
-  creatures.forEach((cr, i) => {
-    const c = characters[cr.characterId];
-    const color = creatureColor(cr);
-    const parts = [
-      `- The ${color} shape (the ${color} creature) is ${c?.profile?.name ? `${c.profile.name}, ` : ""}the non-human character from the character sheet <Picture ${refs.creature[i]}>${c && lookOf(c) ? `: ${lookOf(c)}` : ""}.`,
-      creatureShapeEn(cr),
-    ];
-    if (clean(cr.action.en)) parts.push(`Action: ${clean(cr.action.en)}.`);
-    parts.push(`Draw it as it looks on its sheet, at exactly the size, shape and position shown in <Picture 1>, keeping its size relative to the other characters; do not draw it as a plain ${color.toLowerCase()} shape.`);
-    lines.push(parts.join(" "));
-  });
-  props.forEach((pr) => {
-    const color = PROP_COLORS[pr.color % PROP_COLORS.length].en;
-    const what = clean(pr.name.en) || `a ${PROP_KINDS[pr.kind].en}`;
-    const k = pr.scale ?? NO_EXAGGERATION;
-    const size = PROP_KINDS[pr.kind].long ? `about ${Math.round(pr.lengthCm * k.all * k.length)} cm long` : `about ${Math.round(pr.lengthCm * k.all)} cm`;
-    const where = pr.holder && people[pr.holder.person] ? `, held in ${who(people, pr.holder.person)}'s ${sideEn(pr.holder.side)} hand` : ", on the ground";
-    const picture = pr.equipment && refs.equipment[pr.equipment.id] ? `, the item shown in <Picture ${refs.equipment[pr.equipment.id]}>` : "";
-    const big = isExaggerated(pr.scale) ? " It is deliberately drawn larger than its real size for emphasis; keep exactly this size, do not shrink it to a realistic size." : "";
-    lines.push(`- The ${color} object is ${what}${picture} (${size})${where}. Draw it at exactly the size and position shown in <Picture 1>.${big}`);
-  });
-  if (room) lines.push(...roomLines(room, refs));
-  contacts.forEach((c) => {
-    const target = isCreatureTarget(c.to)
-      ? `${whoCreature(creatures, c.to.creature)}'s ${CREATURE_PARTS[c.to.part].en}`
-      : `${who(people, c.to.person)}'s ${BODY_PARTS[c.to.part].en}`;
-    const from =
-      c.from.kind === "hand"
-        ? `${who(people, c.from.person)}'s ${sideEn(c.from.side)} hand`
-        : `the tip of the ${PROP_COLORS[(props[c.from.prop]?.color ?? 0) % PROP_COLORS.length].en} object`;
-    lines.push(`- Contact: ${from} must clearly touch ${target}, exactly where they meet in <Picture 1>; no gap between them.`);
-  });
-  lines.push(
-    total > 1
-      ? "Each character must look exactly like their own sheet; do not mix their hair, faces or clothes."
-      : creatures.length
-        ? "The character must look exactly like the sheet."
-        : "The character must look exactly like the sheet: same hair, face, eyes, outfit and accessories.",
-  );
-  const ids = [...people.map((p) => p.characterId), ...creatures.map((c) => c.characterId)];
-  const styles = [...new Set(ids.map((id) => clean(characters[id]?.style)).filter(Boolean))];
-  const sheets = [...refs.person, ...refs.creature].map((n) => `<Picture ${n}>`).join(" and ");
-  lines.push(`Match the art style of ${sheets}${styles.length ? `: ${styles.join("; ")}` : ""}.`);
-  lines.push(...textLines);
-  const noText = textLines.length ? "Full color, no other text, letters or logos besides the text above." : "Full color, no text, no logo.";
-  lines.push(`${clean(scene.background.en) ? `Background: ${clean(scene.background.en)}. ` : ""}${noText}`);
-  return lines.join("\n");
-}
-
-const SEAT_EN: Record<string, string> = { chair: "sitting on the chair", sofa: "sitting on the sofa", bed: "sitting on the edge of the bed" };
-
-/** 部屋と、カメラから見える家具のプロンプト。見えない家具は書かない(同じ部屋の別の場面で、見える物が食い違わないように) */
-function roomLines(room: Room, refs: References): string[] {
-  const { place } = room;
-  const desc = clean(place.description.en);
-  const kinds = new Set(place.openings.map((o) => o.kind));
-  const openings = [kinds.has("window") ? `the windows (${ROOM_COLORS.window.en})` : "", kinds.has("door") ? `the doors (${ROOM_COLORS.door.en})` : ""].filter(Boolean).join(" and ");
-  const same = refs.room ? `. It is the room shown in <Picture ${refs.room}>; draw its walls, floor, windows and lighting in the same way` : "";
-  const lines = [
-    `- The room: the ${ROOM_COLORS.wall.en} walls, the ${ROOM_COLORS.floor.en} floor and the ceiling in <Picture 1> are the walls, floor and ceiling of ${desc ? `this room: ${desc}` : "the room"}${same}. Keep the shape of the room${openings ? ` and ${openings}` : ""} exactly where they are in <Picture 1> (do not add windows or doors that are not in <Picture 1>), but paint the walls, floor and ceiling with the room's own materials and colors (its flooring and wallpaper), never plain gray.`,
-  ];
-  const furniture = visibleOrder(room);
-  for (const f of furniture) {
-    const what = clean(f.name.en) || `a ${FURNITURE_KINDS[f.kind].en}`;
-    const picture = refs.furniture[f.id] ? `, the furniture shown in <Picture ${refs.furniture[f.id]}>` : "";
-    const size = `about ${Math.round(f.widthCm)} cm wide, ${Math.round(f.depthCm)} cm deep, ${Math.round(f.heightCm)} cm tall`;
-    // 一部だけ写る家具は、そう伝える(端に少し写る物を、別の物に描き変えないように)
-    const partly = (room.visible.find((v) => v.id === f.id)?.ratio ?? 1) < 0.5 ? ` Only part of it is in the frame; draw that part as the ${FURNITURE_KINDS[f.kind].en}.` : "";
-    lines.push(`- The ${furnitureColor(f).en} box shape is the ${FURNITURE_KINDS[f.kind].en}: ${what}${picture} (${size}). Keep its size, direction and position exactly as in <Picture 1>.${partly}`);
-  }
-  lines.push(furniture.length ? "Draw only the furniture shown in <Picture 1>; do not add other large furniture." : "No furniture of the room is visible from this camera; do not add large furniture.");
-  return lines;
-}
+// ---------------------------------------------------------------- 一覧
 
 /** 一覧に出す絵:採用した清書、なければ最後の清書か下絵 */
 export function thumbnailOf(scene: Scene): string | null {

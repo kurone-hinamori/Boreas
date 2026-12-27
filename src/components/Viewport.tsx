@@ -1,6 +1,6 @@
 import { forwardRef, type ReactNode, useEffect, useImperativeHandle, useRef } from "react";
 import type { LimbId } from "../lib/figures";
-import { Stage, type StageCamera, type StageState, type Vec3 } from "../lib/stage";
+import { Stage, type StageCamera, type StageLayout, type StageState, type Vec3 } from "../lib/stage";
 import type { Visible } from "../lib/place";
 
 export interface ViewportHandle {
@@ -8,6 +8,8 @@ export interface ViewportHandle {
   capture: (width: number, height: number) => Promise<Uint8Array>;
   /** いまのカメラから見える家具(aspect は撮る枠の縦横比) */
   visibleFurniture: (aspect: number) => Visible[];
+  /** 登場人物・小物・家具が画像のどこに写るか(aspect は撮る枠の縦横比) */
+  layout: (aspect: number) => StageLayout;
 }
 
 interface Props {
@@ -53,6 +55,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
       return stage.current.capture(w, h);
     },
     visibleFurniture: (aspect) => stage.current?.visibleFurniture(aspect) ?? [],
+    layout: (aspect) => {
+      if (!stage.current) throw new Error("3D の表示がまだ準備できていません");
+      return stage.current.layout(aspect);
+    },
   }));
 
   useEffect(() => {

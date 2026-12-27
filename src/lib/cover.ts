@@ -1,6 +1,6 @@
 // 表紙の文字(Notos の「表紙・挿絵」タブの表紙作成から移したもの。設計書 5.9)
 //
-// 文字の枠は、文字を画像の上に重ねる合成ではなく、清書(MiniMax-H3-Image)に「どこにどんな文字を描くか」を伝えるための指定。
+// 文字の枠は、文字を画像の上に重ねる合成ではなく、清書(MOSS-Image)に「どこにどんな文字を描くか」を伝えるための指定。
 // 文字も清書が絵の中に描く。文字の枠を使わないときだけ、書き出すときに題名と著者名を画像の上に重ねる(overlaysCoverText)。
 // 人物・物の配置は Boreas では 3D の下絵が担うので、Notos の「人物の枠」「物の枠」は移していない。
 
@@ -135,36 +135,6 @@ export function placeOf(b: BBox): string {
   const where = v === "middle" && h === "center" ? "in the center" : `at the ${v === "middle" ? "middle" : v} ${h === "center" ? "center" : h === "left" ? "left" : "right"}`;
   const pct = (n: number) => `${Math.round(n / 10)}%`;
   return `${where} of the image (from ${pct(b[1])} to ${pct(b[3])} of the width from the left, and from ${pct(b[0])} to ${pct(b[2])} of the height from the top)`;
-}
-
-const quoteLines = (text: string) =>
-  text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => `"${l.replace(/"/g, "'")}"`);
-
-const ROLE_EN: Record<TextRole, string> = { title: "The title", subtitle: "The subtitle", author: "The author name", free: "Text" };
-
-const trimEnd = (s: string) => s.trim().replace(/[\s.。]+$/, "");
-
-/**
- * 文字の枠をプロンプトの文にする。MiniMax-H3-Image はレイアウトの入力を持たないので、位置は文章で伝える(Notos の MiniMax の方式)。
- * 「/」でつなぐと記号まで描かれたので、行ごとに引用して伝える
- */
-export function coverTextLines(boxes: TextBox[]): string[] {
-  const used = boxes.filter((b) => b.text.trim());
-  if (!used.length) return [];
-  const lines = used.map((b) => {
-    const q = quoteLines(b.text);
-    const text = q.length > 1 ? `the text in ${q.length} lines, ${q.join(" then ")}` : `the text ${q[0]}`;
-    const look = trimEnd(b.caption) || TEXT_ROLES[b.role].en;
-    return `- ${ROLE_EN[b.role]}: write exactly ${text}, ${placeOf(b.bbox)}. ${look}. Keep the text inside that area.`;
-  });
-  return [
-    "This is a book cover. Write the following Japanese text as part of the illustration, exactly as written (same characters, no extra characters, no translation). The text is not in <Picture 1>; place it where it is described below:",
-    ...lines,
-  ];
 }
 
 // ---------------------------------------------------------------- 書き出し

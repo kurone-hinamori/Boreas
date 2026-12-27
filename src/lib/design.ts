@@ -4,7 +4,7 @@ import { unloadModel } from "./ollama";
 import { type Design, floorBounds, FURNITURE_KINDS, type Furniture, OPENING_KINDS, type Place } from "./place";
 import { savePlaceFile } from "./storage";
 
-// 部屋・家具のデザイン(設計書 5.4)。日本語の説明(英語にしたもの)から、ComfyUI(MiniMax-H3-Image)で絵を作る。キャラクターシートの家具版
+// 部屋・家具のデザイン(設計書 5.4)。日本語の説明(英語にしたもの)から、ComfyUI(MOSS-Image)で絵を作る。キャラクターシートの家具版
 
 const clean = (s: string | undefined) => (s ?? "").trim().replace(/[\s.。]+$/, "");
 
@@ -20,7 +20,7 @@ export function styleLine(place: Place): string {
  */
 export const NOT_A_PHOTO = "A drawn illustration, not a photograph, not photorealistic, not a 3D render.";
 
-/** 部屋のデザイン(人物のいない部屋の絵)のプロンプト。清書で背景の参照にする */
+/** 部屋のデザイン(人物のいない部屋の絵)のプロンプト */
 export function roomDesignPrompt(place: Place): string {
   const [x0, z0, x1, z1] = floorBounds(place.floor);
   const count = (k: "door" | "window") => place.openings.filter((o) => o.kind === k).length;
@@ -57,7 +57,10 @@ export function furnitureDesignPrompt(f: Furniture, place: Place): string {
     .join("\n");
 }
 
-/** デザインの絵の大きさ。部屋は横長、家具は正方形(清書では約4MPで描いてから、この大きさにする) */
+/** デザインの否定のプロンプト */
+export const DESIGN_NEGATIVE = "person, people, human, character, text, letters, logo, watermark, signature, photo, photorealistic, 3d render, worst quality, low quality, jpeg artifact";
+
+/** デザインの絵の大きさ。部屋は横長、家具は正方形 */
 export const DESIGN_SIZE = { room: [1600, 1120], furniture: [1024, 1024] } as const;
 
 /** デザインの絵を作って、場所のフォルダーの designs/<id>.png に保存する */
@@ -74,7 +77,7 @@ export async function makeDesign(
   onStatus("Ollama のモデルを GPU から外しています");
   await unloadModel(settings);
   const seed = Math.floor(Math.random() * 2 ** 32);
-  const r = await refine(settings, models, { prompt, width: size[0], height: size[1], seed, images: [] }, signal, (p) => onStatus(progressText(p).replace("清書しています", "デザインを作っています")));
+  const r = await refine(settings, models, { prompt, negative: DESIGN_NEGATIVE, width: size[0], height: size[1], seed }, signal, (p) => onStatus(progressText(p).replace("清書しています", "デザインを作っています")));
   const file = `designs/${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}.png`;
   await savePlaceFile(placeId, file, r.png);
   return { file, prompt, seed, createdAt: new Date().toISOString() };

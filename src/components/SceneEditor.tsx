@@ -1241,7 +1241,7 @@ function CoverPanel(props: {
     return (
       <section className="card">
         <p className="small-text">
-          表紙に題名・著者名などの文字を入れます。文字は清書(MiniMax-H3-Image)が絵の中に描きます。文字の枠を使わない場合は、書き出すときに題名と著者名を画像の上に重ねられます。
+          表紙に題名・著者名などの文字を入れます。文字は清書(MOSS-Image)が絵の中に描きます。文字の枠を使わない場合は、書き出すときに題名と著者名を画像の上に重ねられます。
         </p>
         <button className="primary" onClick={props.onCreate}>
           表紙の文字を設定する

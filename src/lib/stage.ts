@@ -92,6 +92,34 @@ export const DEFAULT_CAMERA: StageCamera = { yaw: 0, pitch: 4, distance: 4.2, ta
 /** クリックした物 */
 export type Pick = { kind: "handle"; person: number; limb: LimbId } | { kind: "person"; person: number } | { kind: "creature"; creature: number } | null;
 
+/** 画像の中の範囲:[上, 左, 下, 右](0〜1) */
+export type ScreenBox = [number, number, number, number];
+
+/** 人物が画像のどこに、どう写るか */
+export interface PersonLayout {
+  /** 素体の範囲(髪や服の分は含まない)。写っていなければ null */
+  box: ScreenBox | null;
+  /** 体の部位が画像の中にあるか */
+  seen: { head: boolean; waist: boolean; knees: boolean; feet: boolean };
+  /** カメラから見た体の向き(度、-180〜180)。0 でカメラの方、+ で画像の右を向く */
+  facing: number;
+  /** 肩より上に上げた手と、頭から見た画像の左右 */
+  raised: { side: "l" | "r"; at: "left" | "right" }[];
+  /** 水平に近い向きへまっすぐ伸ばした腕と、画像の中での向き(ほぼ正面・奥なら null) */
+  stretched: { side: "l" | "r"; toward: "left" | "right" | null }[];
+}
+
+/** 清書に渡す配置(MOSS-Image の BBOX の元)。番号は StageState と同じ順 */
+export interface StageLayout {
+  people: PersonLayout[];
+  creatures: (ScreenBox | null)[];
+  props: (ScreenBox | null)[];
+  /** 家具の id → 範囲 */
+  furniture: Record<string, ScreenBox>;
+  /** カメラから見える窓とドア */
+  openings: { kind: "door" | "window"; box: ScreenBox }[];
+}
+
 const BG = 0xffffff;
 /** 触れる点の印の色(編集の画面にだけ出す) */
 export const MARK_COLOR = 0xd02020;
@@ -107,6 +135,7 @@ export class Stage {
   /** 人ではない登場人物(状態が変わるたびに作り直す) */
   private creatures = new THREE.Group();
   private built: BuiltCreature[] = [];
+  private propMeshes: THREE.Object3D[] = [];
   private handles = new THREE.Group();
   /** 場所(部屋と家具)。場所が変わったときだけ作り直す */
   private room = new THREE.Group();
@@ -185,6 +214,111 @@ export class Stage {
     return list;
   }
 
+  /** 登場人物・小物・家具が、画像のどこに写るか(aspect は撮る枠の縦横比)。ほかの物に隠れた所も範囲に含める */
+  layout(aspect = this.aspect): StageLayout {
+    const camera = this.camera.clone();
+    camera.aspect = aspect;
+    camera.updateProjectionMatrix();
+    this.scene.updateMatrixWorld(true);
+    const k = 512 / Math.max(1, aspect);
+    const w = Math.max(1, Math.round(k * aspect));
+    const h = Math.max(1, Math.round(k));
+    const target = new THREE.WebGLRenderTarget(w, h);
+    const white = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const px = new Uint8Array(w * h * 4);
+    const clear = this.renderer.getClearColor(new THREE.Color());
+
+    // 1つずつ白で描いて、画素のある範囲を調べる。o の親は変えず、描く間だけ仮の場面から指す
+    const lone = new THREE.Scene();
+    lone.overrideMaterial = white;
+    lone.matrixWorldAutoUpdate = false;
+    const boxOf = (o: THREE.Object3D): ScreenBox | null => {
+      lone.children = [o];
+      this.renderer.setRenderTarget(target);
+      this.renderer.render(lone, camera);
+      this.renderer.readRenderTargetPixels(target, 0, 0, w, h, px);
+      lone.children = [];
+      let [x0, y0, x1, y1] = [w, h, -1, -1];
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++)
+          if (px[(y * w + x) * 4] > 127) {
+            x0 = Math.min(x0, x);
+            x1 = Math.max(x1, x);
+            y0 = Math.min(y0, y);
+            y1 = Math.max(y1, y);
+          }
+      // WebGL の画素は下から上の順
+      return x1 < 0 ? null : [(h - 1 - y1) / h, x0 / w, (h - y0) / h, (x1 + 1) / w];
+    };
+
+    try {
+      this.renderer.setClearColor(0x000000);
+      return {
+        people: this.figures.map((f, i) => {
+          const at = (name: string) => f.bonePosition(name)?.project(camera);
+          const inside = (name: string) => {
+            const p = at(name);
+            return !!p && p.z < 1 && Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1;
+          };
+          const [px0, pz0] = [f.root.position.x, f.root.position.z];
+          const toCamera = THREE.MathUtils.radToDeg(Math.atan2(camera.position.x - px0, camera.position.z - pz0));
+          const facing = ((((this.state.people[i]?.rotation ?? 0) - toCamera + 180) % 360) + 360) % 360 - 180;
+          const raised: PersonLayout["raised"] = [];
+          const stretched: PersonLayout["stretched"] = [];
+          for (const side of ["l", "r"] as const) {
+            const hand = f.bonePosition(`hand_${side}`);
+            const shoulder = f.bonePosition(`upperarm_${side}`);
+            const head = at("head");
+            const elbow = f.bonePosition(`lowerarm_${side}`);
+            if (!hand || !shoulder || !head || !elbow) continue;
+            const reach = hand.distanceTo(shoulder);
+            if (reach > 0.93 * (shoulder.distanceTo(elbow) + elbow.distanceTo(hand)) && Math.abs(hand.y - shoulder.y) < 0.4 * reach) {
+              const dx = hand.clone().project(camera).x - shoulder.clone().project(camera).x;
+              stretched.push({ side, toward: Math.abs(dx) * aspect < 0.06 ? null : dx < 0 ? "left" : "right" });
+              continue;
+            }
+            if (hand.y < shoulder.y + 0.1) continue;
+            const dx = hand.project(camera).x - head.x;
+            raised.push({ side, at: dx < 0 ? "left" : "right" });
+          }
+          return {
+            box: boxOf(f.root),
+            seen: { head: inside("head"), waist: inside("pelvis"), knees: inside("calf_l") || inside("calf_r"), feet: inside("foot_l") || inside("foot_r") },
+            facing,
+            raised,
+            stretched,
+          };
+        }),
+        creatures: this.built.map((b) => boxOf(b.root)),
+        props: this.propMeshes.map(boxOf),
+        furniture: Object.fromEntries(this.furniture.flatMap((f) => {
+          const box = boxOf(f);
+          return box ? [[f.userData.furniture as string, box]] : [];
+        })),
+        openings: this.openings(camera, boxOf),
+      };
+    } finally {
+      this.renderer.setRenderTarget(null);
+      this.renderer.setClearColor(clear);
+      white.dispose();
+      target.dispose();
+    }
+  }
+
+  /** 見える窓とドア(裏から見る物と、別の壁の向こうの物は除く) */
+  private openings(camera: THREE.Camera, boxOf: (o: THREE.Object3D) => ScreenBox | null): StageLayout["openings"] {
+    const panels: THREE.Object3D[] = [];
+    this.roomMesh?.traverse((o) => (o.userData.surface === "door" || o.userData.surface === "window") && panels.push(o));
+    const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+    return panels.flatMap((o) => {
+      this.raycaster.set(eye, o.getWorldPosition(new THREE.Vector3()).sub(eye).normalize());
+      this.raycaster.far = Infinity;
+      if (this.raycaster.intersectObject(this.roomMesh!, true)[0]?.object !== o) return [];
+      const box = boxOf(o);
+      return box ? [{ kind: o.userData.surface as "door" | "window", box }] : [];
+    });
+  }
+
   /** 家具ごとに、画面に写る画素の数(小さく描いて数える。壁・人物などに隠れた所は数えない) */
   private furniturePixels(camera: THREE.PerspectiveCamera): Map<string, number> {
     const w = 240;
@@ -243,6 +377,7 @@ export class Stage {
     this.clear(this.extras);
     this.clear(this.handles);
     this.clear(this.creatures);
+    this.propMeshes = [];
     this.built = (this.state.creatures ?? []).map((c) => {
       const b = buildCreature(c, PERSON_COLORS[c.color % PERSON_COLORS.length].hex);
       this.creatures.add(b.root);
@@ -346,6 +481,7 @@ export class Stage {
         mesh.rotation.y = THREE.MathUtils.degToRad(prop.yaw);
       }
       this.extras.add(mesh);
+      this.propMeshes.push(mesh);
     });
 
     // 選んだ人物の、つかめる手足の先
