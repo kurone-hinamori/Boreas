@@ -150,14 +150,19 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
       const sketchPng = await viewport.current.capture(sw, sh);
       const sketchId = newId();
       const sketch = `sketches/${sketchId}.png`;
-      await saveSceneFile(scene.id, sketch, sketchPng);
+      // 下絵は、候補を残すときに保存する(ComfyUI につながらない・中断したときに、使わない下絵を残さない)
+      let sketchSaved = false;
+      const saveSketch = async () => {
+        if (!sketchSaved) await saveSceneFile(scene.id, sketch, sketchPng);
+        sketchSaved = true;
+      };
 
       const shot = makePrompt();
       if (!shot) throw new Error("3D の表示がまだ準備できていません");
       if (shot.outside.length === cast.length) throw new Error("カメラに登場人物が写っていません。カメラを動かしてから清書してください。");
 
       say("ComfyUI のモデルを確かめています");
-      const models = await detectModels(settings);
+      const models = await detectModels(settings, ctrl.signal, (p) => say(progressText(p)));
       if (comfyIsLocal(settings.comfyUrl)) {
         say("Ollama のモデルを GPU から外しています");
         await unloadModel(settings);
@@ -180,10 +185,12 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
         try {
           const r = await refine(settings, models, { prompt: shot.prompt, negative: shot.negative, width, height, seed }, ctrl.signal, (p) => say(label + progressText(p)));
           const result = `results/${takeId}.png`;
+          await saveSketch();
           await saveSceneFile(scene.id, result, r.png);
           change((s) => ({ ...s, takes: [...s.takes, { ...base, result, workflow: r.workflow }], adopted: s.adopted ?? takeId }), true);
         } catch (e) {
           if (ctrl.signal.aborted) throw e;
+          await saveSketch();
           change((s) => ({ ...s, takes: [...s.takes, { ...base, error: message(e) }] }), true);
           throw e;
         }
