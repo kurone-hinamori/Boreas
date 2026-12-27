@@ -536,13 +536,13 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("equipment.json"), text).unwrap();
         };
-        put("bat", json!({ "app": "Euros", "id": "bat", "updatedAt": "2026-01-01", "name": "金属バット", "shape": "bat", "size": { "lengthCm": 84 } }).to_string());
+        put("bat", json!({ "app": "Euros", "id": "bat", "updatedAt": "2026-01-01", "name": "金属バット", "form": "rod", "size": { "length": 84, "diameter": 2.5, "tipDiameter": 6.5 } }).to_string());
         put("bad", "{".into());
         put("other", json!({ "app": "Other", "id": "other" }).to_string());
         put("evil", json!({ "app": "Euros", "id": "../x" }).to_string());
         let list = list_equipment_in(&euros);
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0]["size"]["lengthCm"], 84);
+        assert_eq!(list[0]["size"]["length"], 84);
     }
 
     #[test]

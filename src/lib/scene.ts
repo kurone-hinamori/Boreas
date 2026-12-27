@@ -1,6 +1,6 @@
 import { BODY_PARTS, type FigureId, PERSON_COLORS } from "./figures";
 import { type PoseId, POSES } from "./poses";
-import { equipmentImage, type EurosEquipment, PROP_COLORS, PROP_KINDS } from "./props";
+import { type EurosEquipment, PROP_COLORS, PROP_KINDS } from "./props";
 import {
   CREATURE_FORMS,
   CREATURE_PARTS,
@@ -82,7 +82,7 @@ export interface SceneProp extends StageProp {
   id: string;
   /** 見た目の説明(清書のプロンプトに使う) */
   name: Text;
-  /** Euros の装備品から置いたときの、装備品の id と版の id(寸法は Euros の値のまま。大きさは誇張で変える) */
+  /** Euros の装備品から置いたときの、装備品の id(装備品に版はないので revisionId は null。寸法は Euros の値のまま。大きさは誇張で変える) */
   equipment?: { id: string; revisionId: string | null };
 }
 
@@ -235,10 +235,8 @@ export interface EurosCharacter {
   style?: string;
   appearance?: Partial<Record<string, Partial<Text>>>;
   sheet?: { notHuman?: boolean };
-  /** 人ではない登場人物の形と大きさ(m)。例:{ form: "sphere", size: { diameter: 0.4 } } */
-  body?: unknown;
-  /** 人物の身長(cm) */
-  heightCm?: number;
+  /** 3D の目安。人物は身長(cm)と体型、人ではない登場人物は body(形と大きさ(m)。例:{ form: "sphere", size: { diameter: 0.4 } }) */
+  figure?: { heightCm?: number; build?: string; body?: unknown };
   revisions?: { id: string; image?: string }[];
   currentRevision?: string;
 }
@@ -253,23 +251,27 @@ export function currentSheet(c: EurosCharacter): { revisionId: string; image: st
 
 const ja = (c: EurosCharacter, k: string) => `${c.appearance?.[k]?.ja ?? ""} ${c.appearance?.[k]?.en ?? ""}`;
 
-/** 身長(cm)。Euros の heightCm があればそれ、なければ説明から読む。書いていなければ性別から決める */
+/** 身長(cm)。Euros の figure.heightCm があればそれ(素体で使える 80〜250 に収める)、なければ説明から読む。書いていなければ性別から決める */
 export function guessHeight(c: EurosCharacter, male: boolean): number {
-  if (typeof c.heightCm === "number" && c.heightCm >= 80 && c.heightCm <= 250) return c.heightCm;
+  const height = c.figure?.heightCm;
+  if (typeof height === "number" && height > 0) return Math.min(250, Math.max(80, height));
   const m = ja(c, "height").match(/(1\d{2}|2[0-4]\d)(?:\.\d)?\s*(?:cm|センチ)/i);
   return m ? Number(m[1]) : male ? 170 : 155;
 }
 
-/** 素体の種類を、性別と体型の説明から決める(画面で直せる) */
+/** Euros の体型(figure.build)→ 素体の体型 */
+const BUILDS: Record<string, string> = { slim: "slim", standard: "standard", sturdy: "stocky" };
+
+/** 素体の種類を、性別と、Euros の体型(なければ体型の説明)から決める(画面で直せる) */
 export function guessFigure(c: EurosCharacter): FigureId {
   const gender = c.profile?.gender ?? "";
   const male = /男|male|boy|man/i.test(gender) && !/女|female|woman|girl/i.test(gender);
   const body = ja(c, "body");
-  const build = /細|華奢|スレンダー|痩|slim|slender|thin|petite/i.test(body)
+  const build = BUILDS[c.figure?.build ?? ""] ?? (/細|華奢|スレンダー|痩|slim|slender|thin|petite/i.test(body)
     ? "slim"
     : /がっしり|筋肉|大柄|太|ぽっちゃり|muscular|stocky|sturdy|chubby|heavy/i.test(body)
       ? "stocky"
-      : "standard";
+      : "standard");
   return `${male ? "male" : "female"}_${build}` as FigureId;
 }
 
@@ -307,7 +309,7 @@ export const describe = (c: EurosCharacter) =>
 
 /** Euros の人ではない登場人物から、場面に置く登場人物を作る。body がなければ説明から形の種類を推定する */
 export function creatureFrom(c: EurosCharacter, color: number): SceneCreature {
-  const body = parseBody(c.body);
+  const body = parseBody(c.figure?.body);
   return {
     characterId: c.id,
     revisionId: currentSheet(c)?.revisionId ?? null,
@@ -381,9 +383,8 @@ export function referencesOf(scene: Scene, characters: Record<string, EurosChara
   const eq: Record<string, number> = {};
   for (const pr of scene.props) {
     const e = pr.equipment && equipment[pr.equipment.id];
-    const im = e && equipmentImage(e);
-    if (!e || !im || eq[e.id]) continue;
-    eq[e.id] = list.push({ kind: "equipment", equipmentId: e.id, ...im }) + 1;
+    if (!e?.image || eq[e.id]) continue;
+    eq[e.id] = list.push({ kind: "equipment", equipmentId: e.id, revisionId: null, image: e.image }) + 1;
   }
   // 部屋と家具のデザインは、上限(MAX_PICTURES)まで。見えない家具のデザインは渡さない
   const full = () => list.length + 1 >= MAX_PICTURES;

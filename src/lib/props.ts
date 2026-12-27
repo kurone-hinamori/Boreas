@@ -9,6 +9,7 @@ export const PROP_KINDS = {
   cylinder: { label: "円柱", en: "cylinder", long: true, size: { lengthCm: 30, widthCm: 8, heightCm: 0 } },
   ball: { label: "球", en: "ball", long: false, size: { lengthCm: 22, widthCm: 22, heightCm: 0 } },
   box: { label: "箱", en: "box", long: false, size: { lengthCm: 40, widthCm: 30, heightCm: 30 } },
+  plate: { label: "板・盾", en: "flat board", long: true, size: { lengthCm: 60, widthCm: 45, heightCm: 3 } },
 } as const;
 
 export type PropKind = keyof typeof PROP_KINDS;
@@ -25,7 +26,12 @@ export interface PropShape {
   kind: PropKind;
   lengthCm: number;
   widthCm: number;
+  /** 箱の高さ。板と剣では厚さ(剣の 0 は、幅から決める) */
   heightCm: number;
+  /** 棒の先の太さ(ないときは widthCm と同じ)。Euros の装備品から */
+  tipCm?: number;
+  /** 剣の柄の長さ(ないときは全長から決める)。Euros の装備品から */
+  gripCm?: number;
   /** 手で持つ位置(長い物の、根元からの割合 0〜1) */
   grip: number;
 }
@@ -55,16 +61,19 @@ export function propMesh(shape: PropShape, color: number): THREE.Group {
       break;
     }
     case "sword": {
-      const grip = L * 0.22;
+      const grip = shape.gripCm ? Math.min(shape.gripCm / 100, L * 0.9) : L * 0.22;
       add(new THREE.CylinderGeometry(W * 0.18, W * 0.18, grip, 12), base + grip / 2);
       add(new THREE.BoxGeometry(W * 3.2, W * 0.25, W * 0.5), base + grip);
-      const blade = add(new THREE.BoxGeometry(W, L - grip, W * 0.12), base + grip + (L - grip) / 2);
+      const blade = add(new THREE.BoxGeometry(W, L - grip, H || W * 0.12), base + grip + (L - grip) / 2);
       blade.castShadow = false;
       break;
     }
     case "stick":
     case "cylinder":
-      add(new THREE.CylinderGeometry(W / 2, W / 2, L, shape.kind === "stick" ? 14 : 24), base + L / 2);
+      add(new THREE.CylinderGeometry((shape.tipCm ?? shape.widthCm) / 200, W / 2, L, shape.kind === "stick" ? 14 : 24), base + L / 2);
+      break;
+    case "plate":
+      add(new THREE.BoxGeometry(W, L, H), base + L / 2);
       break;
     case "ball":
       add(new THREE.SphereGeometry(L / 2, 24, 16), L / 2);
@@ -79,6 +88,12 @@ export function propMesh(shape: PropShape, color: number): THREE.Group {
   return g;
 }
 
+/** 小物を置いたときの、持つ位置と上下の向き(板・盾は中ほどを持って立てる) */
+export function propPlacement(kind: PropKind, held: boolean): { grip: number; pitch: number } {
+  if (kind === "plate") return { grip: 0.5, pitch: held ? 90 : 0 };
+  return PROP_KINDS[kind].long ? { grip: 0.12, pitch: 60 } : { grip: 0.5, pitch: 0 };
+}
+
 /** 人物から見た左右 yaw・上下 pitch(度)を向きにする(+Z が前、+X が左、+Y が上) */
 export function dirFromAngles(yaw: number, pitch: number): [number, number, number] {
   const y = THREE.MathUtils.degToRad(yaw);
@@ -88,66 +103,57 @@ export function dirFromAngles(yaw: number, pitch: number): [number, number, numb
 
 // ---------------------------------------------------------------- Euros の装備品(読むだけ)
 
-/** Boreas が使う分だけの Euros の装備品(形は Euros の docs/character-format.md で決まるまでの仮の形) */
+/** Boreas が使う分だけの Euros の装備品(形は Euros の docs/character-format.md) */
 export interface EurosEquipment {
   id: string;
-  /** 名前。文字列か、日本語と英語 */
-  name?: string | { ja?: string; en?: string };
+  name?: string;
   /** 見た目の説明 */
   description?: { ja?: string; en?: string };
-  /** 3D の目安の型(棒・刃物・箱・円柱など) */
-  shape?: string;
-  /** 寸法(cm) */
-  size?: Record<string, unknown>;
-  /** デザインの画像 */
-  revisions?: { id: string; image?: string }[];
-  currentRevision?: string;
+  /** 3D の目安の型(EQUIPMENT_FORMS)。ないこともある */
+  form?: string;
+  /** 寸法(cm)。使う項目は型ごとに決まっている。ない項目もある */
+  size?: Partial<Record<"length" | "diameter" | "tipDiameter" | "width" | "thickness" | "gripLength", number>>;
+  /** 見本の画像("refs/<id>.png" など) */
   image?: string;
 }
 
-/** 型の名前(英語・日本語)→ 小物の型 */
-const SHAPE_ALIASES: [RegExp, PropKind][] = [
-  [/bat|バット/i, "bat"],
+/** Euros の型 → 小物の型 */
+const EQUIPMENT_FORMS: Record<string, PropKind> = { rod: "stick", blade: "sword", box: "box", cylinder: "cylinder", plate: "plate", sphere: "ball" };
+
+/** 型がないとき、名前と説明から小物の型を決める */
+const KIND_WORDS: [RegExp, PropKind][] = [
+  [/\bbat\b|バット/i, "bat"],
+  [/shield|盾/i, "plate"],
   [/blade|sword|knife|katana|刃|剣|刀|ナイフ/i, "sword"],
-  [/rod|stick|staff|pole|spear|棒|杖|槍/i, "stick"],
+  [/\brod\b|stick|staff|pole|spear|棒|杖|槍/i, "stick"],
   [/cylinder|tube|円柱|筒/i, "cylinder"],
-  [/ball|sphere|orb|球|玉/i, "ball"],
-  [/box|bag|case|cube|箱|鞄|袋/i, "box"],
+  [/\bball\b|sphere|\borb\b|球|玉/i, "ball"],
 ];
 
-const num = (o: Record<string, unknown> | undefined, ...keys: string[]) => {
-  for (const k of keys) {
-    const v = o?.[k];
-    if (typeof v === "number" && v > 0) return v;
-  }
-  return undefined;
-};
-
-export const equipmentName = (e: EurosEquipment): { ja: string; en: string } =>
-  typeof e.name === "string" ? { ja: e.name, en: "" } : { ja: e.name?.ja ?? "", en: e.name?.en ?? "" };
-
-/** 採用中の版のデザインの画像 */
-export function equipmentImage(e: EurosEquipment): { revisionId: string | null; image: string } | null {
-  const r = e.revisions?.find((x) => x.id === e.currentRevision);
-  if (r?.image) return { revisionId: r.id, image: r.image };
-  return e.image ? { revisionId: null, image: e.image } : null;
-}
-
-/** 装備品の型と寸法(cm)を、小物の形にする。型がなければ名前と説明、それもなければ寸法の比から決める。寸法がなければ型の初期値 */
-export function equipmentShape(e: EurosEquipment): { kind: PropKind; lengthCm: number; widthCm: number; heightCm: number } {
-  const size = e.size as Record<string, unknown> | undefined;
-  const length = num(size, "lengthCm", "length", "heightCm", "height");
-  const width = num(size, "widthCm", "width", "diameterCm", "diameter", "thicknessCm", "thickness");
-  const thick = num(size, "thicknessCm", "thickness", "depthCm", "depth");
-  // 型がなければ、名前と説明から決める(いまの Euros の装備品は型を持たない)
-  const text = `${equipmentName(e).ja} ${equipmentName(e).en} ${e.description?.en ?? ""} ${e.description?.ja ?? ""}`;
-  let kind = SHAPE_ALIASES.find(([re]) => re.test(e.shape ?? ""))?.[1] ?? SHAPE_ALIASES.find(([re]) => re.test(text))?.[1];
-  if (!kind) kind = length && width && length > width * 2.5 ? "stick" : "box";
+/** 装備品の型と寸法(cm)を、小物の形にする。型がなければ名前と説明から決める(決まらなければ箱)。足りない寸法は小物の型の初期値 */
+export function equipmentShape(e: EurosEquipment): Omit<PropShape, "grip"> {
+  const text = `${e.name ?? ""} ${e.description?.en ?? ""} ${e.description?.ja ?? ""}`;
+  const formKind = EQUIPMENT_FORMS[e.form ?? ""];
+  const kind = formKind ?? KIND_WORDS.find(([re]) => re.test(text))?.[1] ?? "box";
   const d = PROP_KINDS[kind].size;
-  if (kind === "box") return { kind, lengthCm: num(size, "widthCm", "width") ?? d.lengthCm, widthCm: thick ?? d.widthCm, heightCm: num(size, "heightCm", "height", "lengthCm", "length") ?? d.heightCm };
-  if (kind === "ball") {
-    const dia = num(size, "diameterCm", "diameter", "widthCm", "width", "lengthCm", "length") ?? d.lengthCm;
-    return { kind, lengthCm: dia, widthCm: dia, heightCm: 0 };
+  // 寸法の意味は型で決まるので、知っている型がなければ使わない
+  const s = formKind ? (e.size ?? {}) : {};
+  const { length = d.lengthCm, thickness } = s;
+  switch (kind) {
+    case "ball": {
+      const diameter = s.diameter ?? d.lengthCm;
+      return { kind, lengthCm: diameter, widthCm: diameter, heightCm: 0 };
+    }
+    case "stick":
+      return { kind, lengthCm: length, widthCm: s.diameter ?? d.widthCm, heightCm: 0, ...(s.tipDiameter ? { tipCm: s.tipDiameter } : {}) };
+    case "cylinder":
+      return { kind, lengthCm: length, widthCm: s.diameter ?? d.widthCm, heightCm: 0 };
+    case "sword":
+      return { kind, lengthCm: length, widthCm: s.width ?? d.widthCm, heightCm: thickness ?? 0, ...(s.gripLength ? { gripCm: s.gripLength } : {}) };
+    case "box":
+      // 長い辺を横にして立てる(鞄や本の向き)
+      return { kind, lengthCm: length, widthCm: thickness ?? d.widthCm, heightCm: s.width ?? d.heightCm };
+    default:
+      return { kind, lengthCm: length, widthCm: s.width ?? d.widthCm, heightCm: thickness ?? d.heightCm };
   }
-  return { kind, lengthCm: length ?? d.lengthCm, widthCm: width ?? d.widthCm, heightCm: 0 };
 }

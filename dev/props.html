@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8" /><title>Euros の値の読み込みの確認</title>
+<style>body{margin:0;font:12px sans-serif}#grid{display:flex;flex-wrap:wrap;gap:4px}figure{margin:0;text-align:center}img{width:240px;border:1px solid #ccc}pre{white-space:pre-wrap;font-size:11px}</style></head>
+<body>
+<!--
+  開発用:Euros の figure(身長・体型・体の形)と、装備品の form・size が、Boreas の形になるかを確かめる(形は Euros の docs/character-format.md)。
+  npm run dev で http://localhost:1430/dev/props.html を開く。
+  window.__input = { characters, equipment }(Euros の JSON の配列)を渡すと、その値も調べる
+-->
+<canvas id="c" width="640" height="480" style="display:none"></canvas>
+<pre id="log"></pre>
+<div id="grid"></div>
+<script type="module">
+import { Stage, DEFAULT_CAMERA } from "/src/lib/stage.ts";
+import { equipmentShape, PROP_KINDS, propPlacement } from "/src/lib/props.ts";
+import { creatureFrom, personFrom } from "/src/lib/scene.ts";
+const input = window.__input ?? {};
+const out = { checks: [], people: [], equipment: [] };
+const check = (label, got, want) => out.checks.push({ label, ok: Object.entries(want).every(([k, v]) => JSON.stringify(got[k]) === JSON.stringify(v)), got });
+
+const human = (figure, appearance = {}, gender = "女性") => personFrom({ id: "a", profile: { gender }, figure, appearance }, 0);
+check("身長と体型", human({ heightCm: 148, build: "sturdy" }, { height: { ja: "160cm" }, body: { ja: "細身" } }), { heightCm: 148, figure: "female_stocky" });
+check("数がなければ文章", human(undefined, { height: { ja: "約170cm" }, body: { ja: "がっしり" } }, "男性"), { heightCm: 170, figure: "male_stocky" });
+check("範囲の外の身長", human({ heightCm: 300 }), { heightCm: 250 });
+const creature = (body) => creatureFrom({ id: "a", figure: { body }, appearance: {} }, 0);
+const bodyOf = (body) => ({ ...creature(body).body, from: creature(body).bodyFrom });
+check("二足の怪物(尾は書いていなければない)", bodyOf({ form: "biped_monster", size: { height: 4, width: 2 } }), { form: "biped", size: { height: 4, width: 2 }, arms: true, tail: false, from: "euros" });
+check("四足(足りない大きさは初期値)", bodyOf({ form: "quadruped", size: { length: 2 }, tail: true }), { form: "quadruped", size: { length: 2, height: 0.6 }, tail: true });
+check("知らない形", bodyOf({ form: "dragon", size: {} }), { from: "guess" });
+
+const samples = [
+  { name: "金属バット", form: "rod", size: { length: 84, diameter: 2.5, tipDiameter: 6.5 } },
+  { name: "鉄の剣", form: "blade", size: { length: 90, width: 5, thickness: 0.6, gripLength: 20 } },
+  { name: "鞄", form: "box", size: { length: 40, width: 28, thickness: 10 } },
+  { name: "瓶", form: "cylinder", size: { length: 25, diameter: 7 } },
+  { name: "盾", form: "plate", size: { length: 70, width: 50, thickness: 4 } },
+  { name: "水晶玉", form: "sphere", size: { diameter: 15 } },
+];
+check("棒", equipmentShape(samples[0]), { kind: "stick", lengthCm: 84, widthCm: 2.5, tipCm: 6.5 });
+check("刃物", equipmentShape(samples[1]), { kind: "sword", lengthCm: 90, widthCm: 5, heightCm: 0.6, gripCm: 20 });
+check("箱", equipmentShape(samples[2]), { kind: "box", lengthCm: 40, widthCm: 10, heightCm: 28 });
+check("円柱", equipmentShape(samples[3]), { kind: "cylinder", lengthCm: 25, widthCm: 7 });
+check("板", equipmentShape(samples[4]), { kind: "plate", lengthCm: 70, widthCm: 50, heightCm: 4 });
+check("球", equipmentShape(samples[5]), { kind: "ball", lengthCm: 15 });
+check("型がなければ名前から", equipmentShape({ name: "金属バット" }), { kind: "bat", lengthCm: 84 });
+check("知らない型の寸法は使わない", equipmentShape({ name: "杖", form: "ring", size: { length: 5 } }), { kind: "stick", lengthCm: 120 });
+
+for (const c of input.characters ?? []) {
+  const p = c.sheet?.notHuman ? creatureFrom(c, 0) : personFrom(c, 0);
+  out.people.push({ figure: c.figure, got: p.body ?? [p.figure, p.heightCm] });
+}
+for (const e of input.equipment ?? []) out.equipment.push({ form: e.form, size: e.size, got: equipmentShape(e) });
+document.getElementById("log").textContent = JSON.stringify(out, null, 1);
+
+const stage = new Stage(document.getElementById("c"));
+stage.resize(480, 480);
+stage.setCamera({ ...DEFAULT_CAMERA, yaw: 25, pitch: 10, distance: 3.6, targetY: 0.85 });
+const person = { figure: "female_slim", heightCm: 150, x: 0, z: 0, rotation: 0, pose: "stand", headYaw: 0, headPitch: 0, color: 0, hands: { l: "auto", r: "auto" }, ik: {}, gaze: { kind: "manual" } };
+for (const e of [...samples, ...(input.equipment ?? [])]) {
+  const shape = equipmentShape(e);
+  for (const hold of PROP_KINDS[shape.kind].long ? [true, false] : [false]) {
+    const prop = { ...shape, ...propPlacement(shape.kind, hold), color: 0, holder: hold ? { person: 0, side: "r" } : null, x: 0.6, z: 0.5, yaw: 0 };
+    await stage.setState({ people: [person], creatures: [], props: [prop], contacts: [] }, null);
+    const fig = document.createElement("figure");
+    const img = document.createElement("img");
+    img.src = URL.createObjectURL(new Blob([await stage.capture(480, 480)], { type: "image/png" }));
+    const caption = document.createElement("figcaption");
+    caption.textContent = `${e.name}(${hold ? "持つ" : "床"})`;
+    fig.append(img, caption);
+    document.getElementById("grid").append(fig);
+  }
+}
+window.out = out;
+window.done = true;
+</script>
+</body>
+</html>

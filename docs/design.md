@@ -53,6 +53,16 @@ Notos ──本文・場面・場所──▶ Boreas        (場面の案の材�
 | 人ではない素体・家具の形 | 基本は自前で作る(下の 5.3・5.4)。外部の素材を使うなら CC0 のものに限る |
 | three.js | MIT |
 | Euros のシート | 利用者自身のデータ。Boreas は読むだけ |
+| MiniMax-H3-Image(清書、部屋と家具のデザイン) | **差し替える**。MiniMax-H3-Image Community License は米国・EU・英国・韓国を除く地域だけの許諾で、できた画像もこれらの国で使う・配る・見せることができない(第V条4項)。商用の製品では画面に「MiniMax-H3-Image」と出す条件もある(第IV条2項)。Boreas の絵は国を限らず売る本に使うので、条件に合わない(2026-12-27 に原文で確認。法律の専門家の確認ではない) |
+
+**代わりのモデルの候補(2026-12-27 に調べた。モデル本体はどれも Apache 2.0 で、国の制限はない。画質と、下絵・シートどおりに描けるかは未検証)**
+
+| 候補 | 足すファイル | 見込み |
+|---|---|---|
+| MOSS-Image + 有志の LoRA(`Comfy-Org/MOSS-Image` が配布する `moss_image_color_depth_control` と、`moss_image_edit_lora_rank_64` または `7err4/MOSS-Image-CharRef`) | 約0.6GB(本体は Euros で使っているもの) | 最初に試す。色分けした領域と奥行きの画像で構図を指定できるので、Boreas の 3D の下絵と相性がよさそう。Euros のシートと同じモデルなので画風もそろいやすい。複数人の描き分けが課題になりそう。Comfy-Org の配布ページは Apache 2.0 だが、元の配布元では、編集の LoRA(`chinoll/Moss-Image-Edit`)は重みの利用条件の記載がなく、色と奥行きの LoRA(`darask0/MOSS-Image-color-depth-control`)はページを開けなかった。採用する前に確認が要る(CharRef は Apache 2.0) |
+| Qwen-Image-Edit-2511 | 本体(20B のモデル) | 複数の画像を渡せて、複数人の一貫性を強化したモデル。重い |
+| FLUX.2 klein 4B | 約16GB | 複数の画像を渡せて速い。小さいモデルなので、アニメ調の細部が課題になりそう(9B は非商用なので使えない) |
+
 
 ## 4. 全体の流れ
 
@@ -84,18 +94,21 @@ Euros(読むだけ)                 Notos(読むだけ)
 
 - Euros のライブラリ(Euros の `docs/character-format.md` で決まっている場所)から一覧を読む。読むだけにする。
 - 使う項目:`profile.name`、`appearance.*.en`、`style`、`sheet.notHuman`、採用中の版のシート画像。
-- 人物の場合、身長・体型(`appearance.height` / `body`)から素体の種類と身長の初期値を決める。日本語の説明から数値を取り出すのは Ollama に任せ、画面で直せるようにする。
-- 人ではない登場人物の場合、形の種類と大きさ(5.3)を Euros の新しい項目から読む。項目がないときは Ollama が説明から推定し、画面で直せるようにする。
+- 人物の場合、`figure` の身長・体型から素体の種類と身長の初期値を決める。ないときは説明(`appearance.height` / `body`)から決める。画面で直せる。
+- 人ではない登場人物の場合、形の種類と大きさ(5.3)を Euros の `figure.body` から読む。項目がないときは Ollama が説明から推定し、画面で直せるようにする。
 
-**M3 で読んでいる形(Euros の `character-format.md` が決まるまでの仮の形)**
+**読んでいる 3D の目安(Euros の `character-format.md` の Figure)**
 
-| 項目 | 形 | 読めないとき |
+| 項目 | 使い方 | ないとき |
 |---|---|---|
 | `sheet.notHuman` | `true` なら人ではない登場人物として置く | 人物として置く |
-| `body.form` | `"sphere"`・`"blob"`・`"quadruped"`・`"biped"`・`"object"`(別名 `ball`・`slime`・`amorphous`・`monster`・`box`、`球`・`不定形`・`四足`・`二足`・`物` も読む) | 説明の文章から推定する(スライム → 不定形 など) |
-| `body.size` | m。`sphere`:`diameter`、`blob`・`object`:`width`・`depth`・`height`、`quadruped`:`length`(体長)・`height`(体高)、`biped`:`height`・`width`(肩幅)。`heightCm` のように `Cm` で終わる項目は cm として読む | 足りない項目は形の種類の初期値 |
-| `body.arms`・`body.tail` | 腕・尾があるか(なければ「ある」) | ある |
-| `heightCm` | 人物の身長(cm) | `appearance.height` の文章から読む |
+| `figure.heightCm` | 人物の身長(cm)。素体で使える 80〜250 に収める | `appearance.height` の文章から読む。それもなければ性別から決める |
+| `figure.build` | 素体の体型。`slim` → 細身、`standard` → 標準、`sturdy` → がっしり | `appearance.body` の文章から決める |
+| `figure.body.form` | 形の種類。`sphere`・`blob`・`quadruped`・`biped_monster`・`object`(`biped_monster` は Boreas の中では `biped`) | 知らない値も「ない」と同じに扱い、説明の文章から推定する(スライム → 不定形 など) |
+| `figure.body.size` | 大きさ(m) | 足りない項目は形の種類の初期値 |
+| `figure.body.arms`・`tail` | 腕・尾があるか | 腕は「ある」、尾は「ない」 |
+
+`heads`(頭身)とバスト・ウエスト・ヒップは、素体を変形する仕組みがないので使っていない。v0.6.0 までは仮の形(いちばん上の `heightCm`・`body`)を読んでいたため、Euros の値が使われていなかった(2026-12-27 に直した)。
 
 ### 5.2 人物の素体
 
@@ -187,7 +200,7 @@ Euros(読むだけ)                 Notos(読むだけ)
 #### 5.5.1 小物・装備品と大きさの誇張
 
 - 小物と装備品(バット・剣・鞄など)は、人物と同じく **実際の寸法** を持つ。
-  - Euros で登録した装備品は、Euros から読む(Euros で作成中の装備品の登録機能)。寸法とデザインの画像も Euros で持つ。
+  - Euros で登録した装備品は、Euros から読む。寸法とデザインの画像も Euros で持つ。
   - Euros にない一時的な小物は、Boreas で型(棒・箱・円柱など)と寸法を指定して置く。
 - 3D の形の目安は、型と寸法から作る(バット = 先が太い円柱、剣 = 刃 + 柄 など)。下絵では人物と違う色にし、プロンプトで「この色の物 = Picture n の装備品」と伝える。
 - **誇張**:場面ごとに、物の大きさを実際の寸法から変えられるようにする。
@@ -197,13 +210,22 @@ Euros(読むだけ)                 Notos(読むだけ)
   - 「誇張しているか」は scene.json に残し、画面でも分かるようにする(寸法の点検で、誇張した物を警告しない)。
 - 人ではない登場人物(5.3)と家具(5.4)にも、同じ誇張を使えるようにする。人ではない登場人物の「長さ」は縦(高さ・体長・直径)、「太さ」は横(幅・奥行き)の倍率。
 
-**M3 で読んでいる装備品の形(Euros の文書が決まるまでの仮の形)**
+**読んでいる装備品の形(Euros の `character-format.md` の equipment.json)**
 
-- 場所:Euros のライブラリの `equipment/<id>/equipment.json`(`app: "Euros"`)。画像は `designs/`・`sheets/`・`images/`・`refs/` の中だけを読む。
-- `name`(文字列か `{ ja, en }`)、`description`(`{ ja, en }`)、`shape`(3D の目安の型:`bat`・`blade`/`sword`・`rod`/`stick`・`cylinder`・`ball`・`box`。日本語の `バット`・`刃物`・`棒`・`円柱`・`球`・`箱` も読む)、`size`(cm:`lengthCm`・`widthCm`・`thicknessCm`・`heightCm`・`diameterCm`)、`revisions[].image` と `currentRevision`、または `image`(デザインの画像)。
-- 型がなければ名前と説明(「金属バット」→ バット)から、それでも決まらなければ寸法の比(長さが太さの 2.5 倍より長ければ棒、そうでなければ箱)で決める。寸法がなければ型の初期値(バットは長さ 84cm)。
-- 2026-11-27 時点の Euros の装備品は `name`(文字列)・`description`・`category`・`image`(`refs/…`)だけで、型と寸法はまだない(10章)。
-- 場面には `equipment: { id, revisionId }` を残し、寸法は Euros の値のまま変えない(画面でも直せない)。デザインの画像は、登場人物のシートの次の Picture として渡す。
+- 場所:Euros のライブラリの `equipment/<id>/equipment.json`(`app: "Euros"`)。使う項目は `name`・`description`・`form`・`size`(cm)・`image`。
+
+| Euros の `form` | Boreas の小物 | `size` の使い方 |
+|---|---|---|
+| `rod` | 棒 | `length`、`diameter`(握り)、`tipDiameter`(先。ないときは握りと同じ太さ) |
+| `blade` | 剣 | `length`、`width`、`thickness`、`gripLength`(柄) |
+| `box` | 箱 | `length`(横)、`width`(高さ)、`thickness`(奥行き) |
+| `cylinder` | 円柱 | `length`、`diameter` |
+| `plate` | 板・盾 | `length`、`width`、`thickness`。手に持つと、中ほどを持って立て、広い面を前に向ける |
+| `sphere` | 球 | `diameter` |
+
+- 型がないとき(知らない型も同じ)は、名前と説明(「金属バット」→ バット)から決め、決まらなければ箱にする。このとき寸法は使わない。足りない寸法は型の初期値にする。
+- 確認用のページは `dev/props.html`。
+- 場面には `equipment: { id, revisionId }` を残し(装備品に版はないので `revisionId` は null)、寸法は Euros の値のまま変えない(画面でも直せない)。デザインの画像は、登場人物のシートの次の Picture として渡す。
 
 ### 5.6 AI による自動化(Ollama)
 
@@ -306,9 +328,9 @@ Euros と同じ形にする。
 | Notos | キャラクターシートを Euros から取り込む(分離の作業中) |
 | Notos | 表紙・挿絵を Boreas から取り込む。今の画像を作る機能は、移行が済んだら整理する |
 | Notos | Boreas が読む本文・場面・共通の場所の形を文書にする(Euros の `character-format.md` と同じ扱い) |
-| Euros | 人ではない登場人物に、形の種類と大きさを足す(例:`body: { form: "sphere", size: { diameter: 0.4 } }`)。項目を足すだけなので `schemaVersion` は上げない |
-| Euros | 人物の身長・体型を数値でも持つ(例:`heightCm`)。今は文章だけ |
-| Euros | 装備品の登録(作成中)に、寸法(長さ・幅・太さなど、cm)と、3D の目安の型(棒・刃物・箱・円柱など)を持たせる。Boreas が読む形を `character-format.md` と同じように文書にする |
+| Euros | 人ではない登場人物に、形の種類と大きさを足す(**済**:Euros 0.4 の `figure.body`) |
+| Euros | 人物の身長・体型を数値でも持つ(**済**:Euros 0.4 の `figure.heightCm`・`build`) |
+| Euros | 装備品に、寸法(cm)と 3D の目安の型を持たせる(**済**:Euros 0.4 の `form`・`size`。形は `character-format.md`) |
 | Euros | 表情:シートの表情一覧を、Boreas が顔を切り抜いて使える形にする(表情の区画の位置を残すなど)。要検討 |
 
 ## 11. 進め方

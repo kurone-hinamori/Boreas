@@ -328,9 +328,18 @@ export class Stage {
         const dir = target ? target.clone().sub(hand).normalize() : holder.dirToWorld(dirFromAngles(prop.yaw, prop.pitch));
         mesh.position.copy(hand);
         mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+        if (prop.kind === "plate") {
+          // 板・盾は、広い面を持つ人の前に向ける(先が真っすぐ前のときは上に向ける)
+          let side = dir.clone().cross(holder.dirToWorld([0, 0, 1]));
+          if (side.lengthSq() < 0.01) side = dir.clone().cross(new THREE.Vector3(0, 1, 0));
+          side.normalize();
+          mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(side, dir, side.clone().cross(dir)));
+        }
       } else if (PROP_KINDS[prop.kind].long) {
         // 床に寝かせる(太さの半分だけ浮かせる)
-        mesh.position.set(prop.x, this.scaled(prop).widthCm / 200, prop.z);
+        const size = this.scaled(prop);
+        const thick = prop.kind === "plate" ? size.heightCm : Math.max(size.widthCm, size.tipCm ?? 0);
+        mesh.position.set(prop.x, thick / 200, prop.z);
         mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...dirFromAngles(prop.yaw, prop.pitch)));
       } else {
         mesh.position.set(prop.x, 0, prop.z);
@@ -355,7 +364,12 @@ export class Stage {
   /** 誇張の倍率を掛けた寸法 */
   private scaled(p: StageProp): StageProp {
     const s = p.scale ?? NO_EXAGGERATION;
-    return { ...p, lengthCm: p.lengthCm * s.all * s.length, widthCm: p.widthCm * s.all * s.width, heightCm: p.heightCm * s.all };
+    return {
+      ...p,
+      lengthCm: p.lengthCm * s.all * s.length, widthCm: p.widthCm * s.all * s.width, heightCm: p.heightCm * s.all,
+      ...(p.tipCm ? { tipCm: p.tipCm * s.all * s.width } : {}),
+      ...(p.gripCm ? { gripCm: p.gripCm * s.all * s.length } : {}),
+    };
   }
 
   private propLength(p: StageProp) {

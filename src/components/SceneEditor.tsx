@@ -3,7 +3,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import type { CharacterSummary, Settings } from "../types";
 import { BODY_PARTS, type BodyPart, FIGURES, type FigureId, HAND_SHAPES, type HandShape, LIMBS, type LimbId, PERSON_COLORS } from "../lib/figures";
 import { POSES, type PoseId } from "../lib/poses";
-import { equipmentImage, equipmentName, equipmentShape, type EurosEquipment, PROP_COLORS, PROP_KINDS, type PropKind } from "../lib/props";
+import { equipmentShape, type EurosEquipment, PROP_COLORS, PROP_KINDS, type PropKind, propPlacement } from "../lib/props";
 import {
   CREATURE_FORMS,
   CREATURE_PARTS,
@@ -405,18 +405,18 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
 
   const addProp = (kind: PropKind) => {
     const def = PROP_KINDS[kind];
+    // 人物を選んでいれば右手に持たせる。長くない物は床に置く
+    const held = def.long && selected !== null;
     const prop: SceneProp = {
       id: newId(),
       kind,
       ...def.size,
-      grip: def.long ? 0.12 : 0.5,
+      ...propPlacement(kind, held),
       color: freeColor(scene.props.map((p) => p.color), PROP_COLORS.length),
-      // 人物を選んでいれば右手に持たせる。長くない物は床に置く
-      holder: def.long && selected !== null ? { person: selected, side: "r" } : null,
+      holder: held ? { person: selected, side: "r" } : null,
       x: 0.4,
       z: 0.3,
       yaw: 0,
-      pitch: def.long ? 60 : 0,
       name: emptyText(),
     };
     change((s) => ({ ...s, props: [...s.props, prop] }));
@@ -427,20 +427,18 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
     const e = equipment[id];
     if (!e) return;
     const shape = equipmentShape(e);
-    const long = PROP_KINDS[shape.kind].long;
-    const name = equipmentName(e);
+    const held = PROP_KINDS[shape.kind].long && selected !== null;
     const prop: SceneProp = {
       id: newId(),
       ...shape,
-      grip: long ? 0.12 : 0.5,
+      ...propPlacement(shape.kind, held),
       color: freeColor(scene.props.map((p) => p.color), PROP_COLORS.length),
-      holder: long && selected !== null ? { person: selected, side: "r" } : null,
+      holder: held ? { person: selected, side: "r" } : null,
       x: 0.4,
       z: 0.3,
       yaw: 0,
-      pitch: long ? 60 : 0,
-      name: { ja: [name.ja, e.description?.ja].filter(Boolean).join("。"), en: [name.en, e.description?.en].filter(Boolean).join(", ") },
-      equipment: { id: e.id, revisionId: equipmentImage(e)?.revisionId ?? null },
+      name: { ja: [e.name, e.description?.ja].filter(Boolean).join("。"), en: e.description?.en ?? "" },
+      equipment: { id: e.id, revisionId: null },
     };
     change((s) => ({ ...s, props: [...s.props, prop] }));
   };
@@ -884,8 +882,8 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
                       <option value="">(選ぶ)</option>
                       {Object.values(equipment).map((e) => (
                         <option key={e.id} value={e.id}>
-                          {equipmentName(e).ja || equipmentName(e).en || "(名前なし)"}
-                          {!equipmentImage(e) && "(画像なし)"}
+                          {e.name || "(名前なし)"}
+                          {!e.image && "(画像なし)"}
                         </option>
                       ))}
                     </select>
@@ -903,7 +901,7 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
                     <h3>
                       <span className="swatch" style={{ background: hex(PROP_COLORS[pr.color % PROP_COLORS.length].hex) }} />
                       {PROP_KINDS[pr.kind].label}
-                      {pr.equipment && <span className="tag">Euros の装備品{eq ? `:${equipmentName(eq).ja || equipmentName(eq).en}` : "(見つかりません)"}</span>}
+                      {pr.equipment && <span className="tag">Euros の装備品{eq ? `:${eq.name ?? ""}` : "(見つかりません)"}</span>}
                       {isExaggerated(pr.scale) && <span className="tag">誇張</span>}
                     </h3>
                     <label className="field">
@@ -917,15 +915,16 @@ export function SceneEditor({ id, settings, onBack }: { id: string; settings: Se
                       </label>
                       {pr.kind !== "ball" && (
                         <label className="field">
-                          <span>{long ? "太さ" : "奥行き"}(cm)</span>
+                          <span>{pr.kind === "plate" || pr.kind === "sword" ? "幅" : pr.tipCm ? "握りの太さ" : long ? "太さ" : "奥行き"}(cm)</span>
                           <input type="number" min={0.5} disabled={fixed} value={pr.widthCm} onChange={(e) => setProp(k, { widthCm: Math.max(0.5, Number(e.target.value) || 1) })} />
                         </label>
                       )}
                     </div>
-                    {pr.kind === "box" && (
+                    {pr.tipCm && <small className="muted">先の太さは {pr.tipCm}cm です(Euros の値)。</small>}
+                    {(pr.kind === "box" || pr.kind === "plate") && (
                       <label className="field">
-                        <span>高さ(cm)</span>
-                        <input type="number" min={1} disabled={fixed} value={pr.heightCm} onChange={(e) => setProp(k, { heightCm: Math.max(1, Number(e.target.value) || 1) })} />
+                        <span>{pr.kind === "plate" ? "厚さ" : "高さ"}(cm)</span>
+                        <input type="number" min={0.5} disabled={fixed} value={pr.heightCm} onChange={(e) => setProp(k, { heightCm: Math.max(0.5, Number(e.target.value) || 1) })} />
                       </label>
                     )}
                     <ScaleEditor value={pr.scale} onChange={(v) => setProp(k, { scale: v })} />
