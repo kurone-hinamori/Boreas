@@ -31,12 +31,12 @@ export function sizeLabel(form: CreatureForm, key: string): string {
   return SIZE_LABELS[key]?.label ?? key;
 }
 
-/** 体の形(Euros の body と同じ形:{ form: "sphere", size: { diameter: 0.4 } }) */
+/** 体の形(Euros の figure.body と同じ形。二足の怪物の名前だけ違う:{ form: "sphere", size: { diameter: 0.4 } }) */
 export interface CreatureBody {
   form: CreatureForm;
   /** 大きさ(m)。項目は CREATURE_FORMS の size */
   size: Record<string, number>;
-  /** 腕・尾があるか(二足の怪物は腕、四足と二足は尾。ないときは「ある」) */
+  /** 腕・尾があるか(二足の怪物は腕、四足と二足は尾。場面の中で書いていないときは「ある」) */
   arms?: boolean;
   tail?: boolean;
 }
@@ -525,53 +525,38 @@ export function buildCreature(c: StageCreature, color: number): BuiltCreature {
 
 // ---------------------------------------------------------------- Euros の body を読む
 
-/** Euros の形の種類の名前(別名も受け付ける)→ Boreas の形の種類 */
-const FORM_ALIASES: Record<string, CreatureForm> = {
+/** Euros の形の種類の名前(docs/character-format.md の body.form)→ Boreas の形の種類。biped は Ollama の案で使う名前 */
+const FORM_NAMES: Record<string, CreatureForm> = {
   sphere: "sphere",
-  ball: "sphere",
-  球: "sphere",
   blob: "blob",
-  amorphous: "blob",
-  slime: "blob",
-  不定形: "blob",
   quadruped: "quadruped",
-  四足: "quadruped",
+  biped_monster: "biped",
   biped: "biped",
-  monster: "biped",
-  二足: "biped",
-  二足の怪物: "biped",
   object: "object",
-  box: "object",
-  物: "object",
 };
 
-/** 大きさの項目の別名(Euros の書き方が決まるまで、cm で書いたものも受け付ける) */
-const SIZE_ALIASES: Record<string, string> = { diameter: "diameter", width: "width", depth: "depth", height: "height", length: "length", girth: "width" };
-
 /**
- * Euros のキャラクターの body({ form, size })を読む。読めなければ null。
- * 大きさは m。"Cm" で終わる項目(heightCm など)は cm として読む
+ * Euros のキャラクターの figure.body({ form, size, arms, tail })を読む。知らない form なら null。
+ * 大きさは m で、足りない項目は形の種類の初期値にする。
+ * 書いていないとき、腕は「ある」、尾は「ない」(Euros の決まり)
  */
 export function parseBody(raw: unknown): CreatureBody | null {
   if (!raw || typeof raw !== "object") return null;
-  const o = raw as { form?: unknown; size?: unknown; arms?: unknown; tail?: unknown };
-  const form = typeof o.form === "string" ? FORM_ALIASES[o.form.trim().toLowerCase()] ?? FORM_ALIASES[o.form.trim()] : undefined;
+  const o = raw as { form?: unknown; size?: Record<string, unknown> | null; arms?: unknown; tail?: unknown };
+  const form = typeof o.form === "string" ? FORM_NAMES[o.form] : undefined;
   if (!form) return null;
-  const size: Record<string, number> = {};
-  if (o.size && typeof o.size === "object") {
-    for (const [k, v] of Object.entries(o.size as Record<string, unknown>)) {
-      if (typeof v !== "number" || !(v > 0)) continue;
-      const cm = /Cm$/.test(k);
-      const key = SIZE_ALIASES[cm ? k.slice(0, -2) : k];
-      if (key) size[key] = cm ? v / 100 : v;
-    }
-  }
   const def = CREATURE_FORMS[form].size as Record<string, number>;
+  const size = Object.fromEntries(
+    Object.entries(def).map(([k, d]) => {
+      const v = o.size?.[k];
+      return [k, typeof v === "number" && v > 0 ? v : d];
+    }),
+  );
   return {
     form,
-    size: Object.fromEntries(Object.keys(def).map((k) => [k, size[k] ?? def[k]])),
-    ...(typeof o.arms === "boolean" ? { arms: o.arms } : {}),
-    ...(typeof o.tail === "boolean" ? { tail: o.tail } : {}),
+    size,
+    ...(form === "biped" ? { arms: o.arms !== false } : {}),
+    ...(form === "biped" || form === "quadruped" ? { tail: o.tail === true } : {}),
   };
 }
 
