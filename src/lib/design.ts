@@ -1,5 +1,5 @@
 import type { Settings } from "../types";
-import { detectModels, progressText, refine } from "./comfy";
+import { comfyIsLocal, detectModels, progressText, refine } from "./comfy";
 import { unloadModel } from "./ollama";
 import { type Design, floorBounds, FURNITURE_KINDS, type Furniture, OPENING_KINDS, type Place } from "./place";
 import { savePlaceFile } from "./storage";
@@ -74,8 +74,10 @@ export async function makeDesign(
 ): Promise<Design> {
   onStatus("ComfyUI のモデルを確かめています");
   const models = await detectModels(settings);
-  onStatus("Ollama のモデルを GPU から外しています");
-  await unloadModel(settings);
+  if (comfyIsLocal(settings.comfyUrl)) {
+    onStatus("Ollama のモデルを GPU から外しています");
+    await unloadModel(settings);
+  }
   const seed = Math.floor(Math.random() * 2 ** 32);
   const r = await refine(settings, models, { prompt, negative: DESIGN_NEGATIVE, width: size[0], height: size[1], seed }, signal, (p) => onStatus(progressText(p).replace("清書しています", "デザインを作っています")));
   const file = `designs/${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}.png`;

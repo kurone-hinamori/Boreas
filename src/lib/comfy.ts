@@ -11,6 +11,21 @@ type Link = [string, number];
 
 const base = (s: Url) => s.comfyUrl.trim().replace(/\/+$/, "");
 
+/** API の URL。/api を付けない呼び方は ComfyUI 0.50 から非推奨 */
+const api = (s: Url) => `${base(s)}/api`;
+
+/** ComfyUI がこの PC で動いているか。別の PC(ほかの人やアプリと共有するサーバー)なら、Ollama と GPU を取り合わず、載っているモデルも外さない */
+export function comfyIsLocal(url: string): boolean {
+  try {
+    return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(url.trim()).hostname);
+  } catch {
+    return true;
+  }
+}
+
+/** 503 は、サーバーの定期メンテナンス(更新中) */
+const statusError = (status: number) => (status === 503 ? "ComfyUI はメンテナンス中(更新中)です。しばらくしてからやり直してください" : `ComfyUI エラー ${status}`);
+
 /** ComfyUI は Origin ヘッダーを検査するので、ComfyUI 自身のオリジンを名乗る */
 function headers(s: Url): Record<string, string> {
   try {
@@ -21,12 +36,12 @@ function headers(s: Url): Record<string, string> {
 }
 
 async function getJson<T>(s: Url, path: string): Promise<T> {
-  const res = await fetch(`${base(s)}${path}`, { headers: headers(s) });
-  if (!res.ok) throw new Error(`ComfyUI エラー ${res.status}`);
+  const res = await fetch(`${api(s)}${path}`, { headers: headers(s) });
+  if (!res.ok) throw new Error(statusError(res.status));
   return (await res.json()) as T;
 }
 
-const post = (s: Url, path: string, body: unknown) => fetch(`${base(s)}${path}`, { method: "POST", headers: headers(s), body: JSON.stringify(body) });
+const post = (s: Url, path: string, body: unknown) => fetch(`${api(s)}${path}`, { method: "POST", headers: headers(s), body: JSON.stringify(body) });
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -175,11 +190,12 @@ export interface RefineResult {
 
 /** 1枚清書して PNG で受け取る。中断すると ComfyUI 側の処理も止める */
 export async function refine(s: Url, models: ComfyModels, req: RefineRequest, signal: AbortSignal, onProgress: (p: Progress) => void): Promise<RefineResult> {
-  await freeOtherModels(s, models, onProgress);
+  // 共有のサーバーでは、ほかの人が使っているモデルを外さない(ComfyUI が自分で入れ替える)
+  if (comfyIsLocal(s.comfyUrl)) await freeOtherModels(s, models, onProgress);
   const workflow = refineWorkflow(models, req);
   const res = await post(s, "/prompt", { prompt: workflow, client_id: "boreas" });
   const sent = (await res.json().catch(() => ({}))) as { prompt_id?: string; error?: { message?: string } };
-  if (!res.ok || !sent.prompt_id) throw new Error(`ComfyUI が受け付けませんでした:${sent.error?.message ?? res.status}`);
+  if (!res.ok || !sent.prompt_id) throw new Error(`ComfyUI が受け付けませんでした:${sent.error?.message ?? statusError(res.status)}`);
   const id = sent.prompt_id;
   const started = Date.now();
   // ComfyUI で処理中の作業と、それを最初に見た時刻(止まった作業の後ろに並ぶと、自分の番が来ないため)
@@ -192,7 +208,7 @@ export async function refine(s: Url, models: ComfyModels, req: RefineRequest, si
     if (signal.aborted) {
       await post(s, "/queue", { delete: [id] }).catch(() => undefined);
       const q = await getJson<Queue>(s, "/queue").catch(() => ({ queue_running: [], queue_pending: [] }));
-      if (q.queue_running.some((x) => x[1] === id)) await post(s, "/interrupt", {}).catch(() => undefined);
+      if (q.queue_running.some((x) => x[1] === id)) await post(s, "/interrupt", { prompt_id: id }).catch(() => undefined);
       throw new DOMException("中断しました", "AbortError");
     }
     const history = await getJson<Record<string, HistoryEntry>>(s, `/history/${id}`).catch((e: unknown) => {
@@ -208,7 +224,7 @@ export async function refine(s: Url, models: ComfyModels, req: RefineRequest, si
       if (!im) throw new Error("ComfyUI から画像を受け取れませんでした");
       onProgress({ phase: "download" });
       const q = new URLSearchParams({ filename: im.filename, subfolder: im.subfolder, type: im.type });
-      const file = await fetch(`${base(s)}/view?${q}`, { headers: headers(s) });
+      const file = await fetch(`${api(s)}/view?${q}`, { headers: headers(s) });
       if (!file.ok) throw new Error(`画像を受け取れませんでした(${file.status})`);
       return { png: new Uint8Array(await file.arrayBuffer()), workflow };
     }

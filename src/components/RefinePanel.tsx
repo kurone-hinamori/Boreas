@@ -1,7 +1,7 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { Settings } from "../types";
-import { detectModels, drawSize, progressText, refine } from "../lib/comfy";
+import { comfyIsLocal, detectModels, drawSize, progressText, refine } from "../lib/comfy";
 import { unloadModel, translateFields } from "../lib/ollama";
 import { useLeaveGuard } from "../lib/leaveGuard";
 import { type EurosCharacter, FRAMES, newId, type Scene, sketchSize, type Take, type Text } from "../lib/scene";
@@ -158,8 +158,10 @@ export function RefinePanel({ scene, characters, equipment, room, settings, view
 
       say("ComfyUI のモデルを確かめています");
       const models = await detectModels(settings);
-      say("Ollama のモデルを GPU から外しています");
-      await unloadModel(settings);
+      if (comfyIsLocal(settings.comfyUrl)) {
+        say("Ollama のモデルを GPU から外しています");
+        await unloadModel(settings);
+      }
       const { width, height } = FRAMES[scene.frame];
       for (let i = 0; i < count; i++) {
         const takeId = newId();

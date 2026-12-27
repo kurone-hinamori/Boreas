@@ -29,7 +29,7 @@ Notos で書いた小説の表紙や挿絵を作る Tauri デスクトップア�
 
 ## 必要なもの
 
-- [ComfyUI](https://github.com/comfyanonymous/ComfyUI)(`http://127.0.0.1:8188` で起動)と、MOSS-Image のモデル([Comfy-Org/MOSS-Image](https://huggingface.co/Comfy-Org/MOSS-Image) の `moss_image_sft`・`qwen3.5_9b`・`flux2-vae`。LoRA は不要)
+- [ComfyUI](https://github.com/comfyanonymous/ComfyUI)(この PC の `http://127.0.0.1:8188`、または同じネットワークの別の PC。設定で URL を変えられます)と、MOSS-Image のモデル([Comfy-Org/MOSS-Image](https://huggingface.co/Comfy-Org/MOSS-Image) の `moss_image_sft`・`qwen3.5_9b`・`flux2-vae`。LoRA は不要)
 - [Ollama](https://ollama.com/)(`http://127.0.0.1:11434` で起動)と、日本語を扱えるモデル
 - [Euros](https://github.com/kurone-hinamori/Euros) で作ったキャラクター
 
