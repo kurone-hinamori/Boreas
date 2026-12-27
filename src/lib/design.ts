@@ -1,5 +1,5 @@
 import type { Settings } from "../types";
-import { comfyIsLocal, detectModels, progressText, refine } from "./comfy";
+import { comfyIsLocal, detectModels, type Progress, progressText, refine } from "./comfy";
 import { unloadModel } from "./ollama";
 import { type Design, floorBounds, FURNITURE_KINDS, type Furniture, OPENING_KINDS, type Place } from "./place";
 import { savePlaceFile } from "./storage";
@@ -73,13 +73,14 @@ export async function makeDesign(
   onStatus: (text: string) => void,
 ): Promise<Design> {
   onStatus("ComfyUI のモデルを確かめています");
-  const models = await detectModels(settings);
+  const say = (p: Progress) => onStatus(progressText(p).replace("清書しています", "デザインを作っています"));
+  const models = await detectModels(settings, signal, say);
   if (comfyIsLocal(settings.comfyUrl)) {
     onStatus("Ollama のモデルを GPU から外しています");
     await unloadModel(settings);
   }
   const seed = Math.floor(Math.random() * 2 ** 32);
-  const r = await refine(settings, models, { prompt, negative: DESIGN_NEGATIVE, width: size[0], height: size[1], seed }, signal, (p) => onStatus(progressText(p).replace("清書しています", "デザインを作っています")));
+  const r = await refine(settings, models, { prompt, negative: DESIGN_NEGATIVE, width: size[0], height: size[1], seed }, signal, say);
   const file = `designs/${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}.png`;
   await savePlaceFile(placeId, file, r.png);
   return { file, prompt, seed, createdAt: new Date().toISOString() };

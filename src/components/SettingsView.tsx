@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
 import { check } from "@tauri-apps/plugin-updater";
 import type { Folder, Folders, Settings } from "../types";
-import { comfyStats, ollamaModels } from "../lib/connect";
+import { comfyStats, HttpError, ollamaModels } from "../lib/connect";
 import { folders as loadFolders, openFolder, saveSettings } from "../lib/storage";
 import { installUpdate } from "../lib/updater";
 
@@ -42,7 +42,8 @@ export function SettingsView({ settings, onChange }: { settings: Settings; onCha
       const st = await comfyStats(settings.comfyUrl);
       setComfy({ ok: true, text: `接続できました(ComfyUI ${st.version}${st.gpu ? ` · ${st.gpu}` : ""})` });
     } catch (e) {
-      setComfy({ ok: false, text: `接続できません(${settings.comfyUrl})。その PC で ComfyUI が起動しているか、URL が合っているかを確認してください。(${message(e)})` });
+      if (e instanceof HttpError && e.status === 503) setComfy({ ok: false, text: "ComfyUI はメンテナンス中(更新中)です。URL は合っています。終わるまで待ってから、もう一度確認してください。" });
+      else setComfy({ ok: false, text: `接続できません(${settings.comfyUrl})。その PC で ComfyUI が起動しているか、URL が合っているかを確認してください。(${message(e)})` });
     }
   };
 

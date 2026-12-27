@@ -1,11 +1,18 @@
 import { fetch } from "@tauri-apps/plugin-http";
 
+/** 相手から応答はあったが、失敗だった */
+export class HttpError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+
 const trim = (url: string) => url.trim().replace(/\/+$/, "");
 
 /** ComfyUI と Ollama は Origin ヘッダーを検査するので、相手自身のオリジンを名乗る */
 async function getJson<T>(url: string): Promise<T> {
   const r = await fetch(url, { method: "GET", headers: { Origin: new URL(url).origin }, connectTimeout: 5000 });
-  if (!r.ok) throw new Error(r.status === 503 ? "メンテナンス中です" : `HTTP ${r.status}`);
+  if (!r.ok) throw new HttpError(r.status);
   return (await r.json()) as T;
 }
 
