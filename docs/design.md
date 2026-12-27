@@ -55,11 +55,11 @@ Notos ──本文・場面・場所──▶ Boreas        (場面の案の材�
 | Euros のシート | 利用者自身のデータ。Boreas は読むだけ |
 | MiniMax-H3-Image(清書、部屋と家具のデザイン) | **差し替える**。MiniMax-H3-Image Community License は米国・EU・英国・韓国を除く地域だけの許諾で、できた画像もこれらの国で使う・配る・見せることができない(第V条4項)。商用の製品では画面に「MiniMax-H3-Image」と出す条件もある(第IV条2項)。Boreas の絵は国を限らず売る本に使うので、条件に合わない(2026-12-27 に原文で確認。法律の専門家の確認ではない) |
 
-**代わりのモデルの候補(2026-12-27 に調べた。どれも Apache 2.0 で、国の制限はない。画質と、下絵・シートどおりに描けるかは未検証)**
+**代わりのモデルの候補(2026-12-27 に調べた。モデル本体はどれも Apache 2.0 で、国の制限はない。画質と、下絵・シートどおりに描けるかは未検証)**
 
 | 候補 | 足すファイル | 見込み |
 |---|---|---|
-| MOSS-Image + 公式系の LoRA(`Comfy-Org/MOSS-Image` の `moss_image_edit_lora_rank_64`・`moss_image_color_depth_control`) | 約0.6GB(本体は Euros で使っているもの) | 最初に試す。Euros のシートと同じモデルなので画風がそろいやすい。複数人の描き分けが課題になりそう |
+| MOSS-Image + 有志の LoRA(`Comfy-Org/MOSS-Image` が配布する `moss_image_color_depth_control` と、`moss_image_edit_lora_rank_64` または `7err4/MOSS-Image-CharRef`) | 約0.6GB(本体は Euros で使っているもの) | 最初に試す。色分けした領域と奥行きの画像で構図を指定できるので、Boreas の 3D の下絵と相性がよさそう。Euros のシートと同じモデルなので画風もそろいやすい。複数人の描き分けが課題になりそう。Comfy-Org の配布ページは Apache 2.0 だが、元の配布元では、編集の LoRA(`chinoll/Moss-Image-Edit`)は重みの利用条件の記載がなく、色と奥行きの LoRA(`darask0/MOSS-Image-color-depth-control`)はページを開けなかった。採用する前に確認が要る(CharRef は Apache 2.0) |
 | Qwen-Image-Edit-2511 | 本体(20B のモデル) | 複数の画像を渡せて、複数人の一貫性を強化したモデル。重い |
 | FLUX.2 klein 4B | 約16GB | 複数の画像を渡せて速い。小さいモデルなので、アニメ調の細部が課題になりそう(9B は非商用なので使えない) |
 
